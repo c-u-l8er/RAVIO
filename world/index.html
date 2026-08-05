@@ -1,6 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>RAVIO — the sky road</title>
+<link rel="icon" href="assets/ravio_logo_cool.svg">
 <style>
   html,body { margin:0; height:100%; background:#03040a; overflow:hidden;
               font-family:"Arial Black",Arial,Helvetica,sans-serif; color:#f3ead4;
@@ -300,8 +301,69 @@ scene.fog = new THREE.Fog(0x03040a, L * 0.5, L * 1.25);
 
 const camera = new THREE.PerspectiveCamera(64, 16 / 9, 1, FAR);
 const canvas = document.getElementById('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+
+// A WebGL context is not guaranteed, and this page used to assume one.
+//
+// `new WebGLRenderer` THROWS on failure, and a throw at the top level of a
+// module aborts the whole module -- so every listener, poll and control below
+// this line silently never existed. The page then looked half-loaded rather
+// than broken, which sends you hunting for a server problem: the HTML and CSS
+// arrive, the cockpit paints, and nothing in it does anything.
+//
+// The failure that produced this is worth naming, because it is not the GPU
+// dying. Chrome caps live WebGL contexts (~16 per process) and BLOCKS new ones
+// from an origin that keeps losing them -- "Web page caused context loss and
+// was blocked". Reloading a WebGL page in a loop, or leaving many tabs of it
+// open, gets there on a perfectly healthy machine.
+function fatal(msg, detail) {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;inset:0;z-index:99;display:flex;'
+    + 'align-items:center;justify-content:center;background:#03040a;'
+    + 'font:400 15px/1.6 Inter,Helvetica,Arial;color:#f3ead4;padding:8vw;'
+    + 'text-align:center;flex-direction:column;gap:14px';
+  const h = document.createElement('div');
+  h.style.cssText = 'font:900 22px "Arial Black",Arial;color:#FF5DA2';
+  h.textContent = msg;
+  const p = document.createElement('div');
+  p.style.cssText = 'max-width:62ch;color:#9aa2bd';
+  p.textContent = detail;
+  el.appendChild(h); el.appendChild(p);
+  document.body.appendChild(el);
+}
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+} catch (e) {
+  fatal('No WebGL context.',
+        'Chrome blocks new contexts from a page that has lost too many, and it '
+        + 'caps how many can be live at once. Close other tabs of this page and '
+        + 'reload; if it persists, restart the browser. The bridge is fine — '
+        + 'this is the renderer, not the data. (' + e.message + ')');
+  throw e;                 // nothing below can run without it; say so loudly
+}
 renderer.setClearColor(0x03040a, 1);
+
+// §6.5: do NOT preventDefault() on context-lost. That promises a restore this
+// page cannot guarantee, and trades the browser's own recovery for a permanent
+// black screen. Log it, stop drawing, and say what happened.
+let contextLost = false;
+canvas.addEventListener('webglcontextlost', ev => {
+  contextLost = true;
+  flash('the GPU context was lost — waiting for the browser to restore it');
+}, false);
+canvas.addEventListener('webglcontextrestored', () => {
+  contextLost = false;
+  for (const b of boards) b.m = null;       // textures died with the context
+  flash('GPU context restored');
+}, false);
+
+// Hand the context back on the way out. Without this a reload leaks it until
+// the GC gets round to it, which is exactly how a page talks itself into the
+// block above -- reload often enough and the contexts outlive the pages.
+addEventListener('pagehide', () => {
+  try { renderer.dispose(); renderer.forceContextLoss(); } catch (e) {}
+});
 
 let lastW = 0, lastH = 0;
 function resize() {
@@ -1011,7 +1073,7 @@ function readRect() {
 }
 
 // Ask for a framebuffer readback; the frame loop fulfils it right after render.
-let grabWant = null, grabOut = null;
+let grabWant = null, grabOut = null, grabBuf = null;
 window.__grab = (cols = 78, rows = 26) => new Promise(res => {
   grabWant = [cols, rows]; grabOut = null;
   const t0 = Date.now();
@@ -1028,6 +1090,10 @@ let last = performance.now(), lastTick = last;
 
 function frame(now) {
   soakFrame(now - last);
+  // Drawing into a lost context throws on every call and buries the console.
+  // The odometer keeps its place; when the context comes back the scene is
+  // rebuilt from the same journal it was already reading.
+  if (contextLost) { last = now; lastTick = now; return; }
   const dt = Math.min((now - last) / 1000, 0.1); last = now; frames++; lastTick = now;
 
   const base = (world && world.car && world.car.speed_u) || 5;
@@ -1163,7 +1229,11 @@ function frame(now) {
   if (grabWant) {
     const [gc, gr] = grabWant; grabWant = null;
     const gl = renderer.getContext();
-    const buf = new Uint8Array(lastW * lastH * 4);
+    // Reused. A fresh Uint8Array per grab is 3.7 MB at 1280x720, and the point
+    // of this hook is to be called repeatedly across an animation.
+    const need = lastW * lastH * 4;
+    if (!grabBuf || grabBuf.length < need) grabBuf = new Uint8Array(need);
+    const buf = grabBuf;
     gl.readPixels(0, 0, lastW, lastH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     const ramp = ' .:-=+*#%@';
     const rows = [];

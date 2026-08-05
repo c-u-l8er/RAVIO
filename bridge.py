@@ -968,6 +968,14 @@ def make_handler(bridge):
                 view = bridge.narrator.view()
                 view["next"] = u.as_dict() if u else None
                 return self._send(200, json.dumps(view), "application/json")
+            if path == "/favicon.ico":
+                # The browser asks for this unprompted on every load, and a 404
+                # for it is a red line in the console that is not a fault. The
+                # cyan wordmark is already vendored; point at it.
+                svg = WORLD_DIR / "assets" / "ravio_logo_cool.svg"
+                if svg.is_file():
+                    return self._send(200, svg.read_bytes(), "image/svg+xml")
+                return self._send(204, b"", "image/svg+xml")
             if path == "/healthz":
                 return self._send(200, json.dumps({
                     "ok": True, "cursor": bridge.journal.head(),

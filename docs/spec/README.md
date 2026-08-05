@@ -562,6 +562,38 @@ formula is untouched when `kind === 'main'`, **nothing that works today changes.
   context-lost — that promises a restore you may not be able to deliver, trading auto
   recovery for a permanent black screen. Log it, watchdog 5 s, tear down, rebuild.
 
+#### IMPLEMENTED 2026-08-05, after it happened for real
+
+This was specced and unimplemented until the page stopped loading in a live browser:
+
+```
+THREE.WebGLRenderer: A WebGL context could not be created.
+Reason: Web page caused context loss and was blocked
+Uncaught Error: Error creating WebGL context.  at (index):303
+```
+
+**Not a GPU fault.** Chrome caps live WebGL contexts (~16 per process) and blocks new
+ones from an origin that keeps losing them. Reloading a WebGL page in a loop, or leaving
+several tabs of it open — which is exactly what verifying this project looks like —
+reaches that on a perfectly healthy machine.
+
+**The damage was in the failure mode, not the failure.** `new WebGLRenderer` *throws*, a
+throw at the top level of a module aborts the whole module, and every listener, poll and
+control defined below line 303 silently never existed. The page then looked *half-loaded*
+rather than broken: HTML and CSS arrive, the cockpit paints, nothing in it does anything,
+and the obvious first suspicion is the server. Renderer construction is now wrapped and
+failure paints a full-screen explanation naming the real cause.
+
+Loss and restore are handled per the rule above — no `preventDefault()`, the frame loop
+stops drawing into a dead context rather than throwing once per frame, and sign textures
+are invalidated on restore because they died with the context. Verified by forcing it
+through `WEBGL_lose_context`: frames froze at 74 with *"the GPU context was lost"* on
+screen, resumed 74 → 84 on restore, and `__read`/`__voice` were still alive throughout.
+
+`renderer.dispose()` + `forceContextLoss()` now run on `pagehide`. Without that a reload
+leaks its context until the GC gets to it, which is how a page talks itself into the block
+above: reload often enough and the contexts outlive the pages that made them.
+
 #### The instrument, built 2026-08-04 — `POST /soak` + `tools/soak_report.py`
 
 "Flat over 24 hours" was an assertion with nothing behind it. It now has a measurement
