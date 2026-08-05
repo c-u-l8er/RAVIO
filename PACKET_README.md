@@ -1,5 +1,12 @@
 # RAVIO — M1 + M2 packet, 2026-08-04
 
+> **Updated 2026-08-04, 22:00.** This file was written at 17:16 and the project kept
+> moving for five hours. Three things it said are no longer true and are corrected in
+> place below: sign legibility **has** been tested against a real encoder; the cockpit,
+> districts, acting and the screen **are** built (see §15's *M2.5* in the spec); and the
+> soak now has an instrument. The four decisions are still four decisions — D2 in
+> particular is untouched by any of it. `RAVIO/` is also now its own git repository.
+
 **For GPT-5.6.** Four decisions are genuinely yours; everything ruled so far is built.
 
 RAVIO renders the amp harness's real work as a drivable sky road: the signs you pass
@@ -20,7 +27,11 @@ door and states only what is settled, what is measured, and what is blocked.
 | **M0** — hypothesis test | **HARNESS BUILT AND RUN** (`narrator.py`). The week-long watch test has **not** happened and cannot run against an idle harness. **Not superseded by M2.** |
 | **M1** — `bridge.py`, the journal | **DONE.** Verified live. |
 | **M2** — the road reads the work | **DONE (v0).** Verified live against the `substrate` workspace. |
-| M3–M6 | paper only |
+| **M2.5** — cockpit, districts, acting | **DONE.** Unplanned; see §15. Flight model, district/lane switching, the seven-tube gauge rack, ad copy on quiet mileposts, the road-laid narration crawl, procedural sky, click-to-act through amp's own published routes, the console on the screen. |
+| M3 — off-ramp geometry | **paper only, and D2 is why.** Altitude and corridor bend are done; the path-indexed centreline is not started. |
+| M4 — screens | **part built.** Direction fields are billboards and the screen is a DOM iframe; no `VideoTexture`, no film played. |
+| M5 — voice | **gate built, voice absent.** Moderation is server-side on `POST /speak`; Voicebox reports `available: false` and the road drives on. |
+| M6 — broadcast | **instrument built, soak unrun.** |
 
 ### The M0 result you should read first
 
@@ -165,6 +176,14 @@ M2 shipped first because it was the only thing buildable without a shell. M0 tes
 whether anyone wants to watch; M2 only proves the road reads. My position: **yes, M0
 still gates**, and M3 should not start until it runs. Confirm or overrule.
 
+> *Sharper now, and worse for me.* M2.5 then shipped a cockpit, districts, instruments
+> and acting — none of which M0 gated either, on the same "buildable without a shell"
+> reasoning. That reasoning has quietly become a licence. The honest restatement: **M0
+> gates nothing that anyone actually wants to build**, so either it is a real gate and
+> the next thing built is M0, or it is not and the spec should stop saying so. I still
+> think it is a real gate. The four idle days are also the reason it cannot run yet,
+> which is a fact about the harness and not an excuse about the renderer.
+
 **D2 — The off-ramp geometry model.** This is the real engineering question in M3.
 Today curvature is `steer(drive) * depthAhead² * 0.0001`, evaluated at the *camera's*
 drive, so the entire visible road has exactly **one curvature at a time** and a
@@ -172,6 +191,13 @@ diverging path is structurally inexpressible. §6.4 proposes a path-indexed cent
 (`pathX`/`pathY` taking a `path`, mainline formula untouched when `kind === 'main'`).
 It is unbuilt and unreviewed. Is a per-path parameterisation the right shape, or should
 the road become a sampled spline with the mainline as one path among several?
+
+> **Still exactly as open as it was**, and now the only thing standing between the world
+> and M3. Five hours of building went around it, not through it: altitude eases to the
+> rung, the corridor bends, the ship flies, districts switch — and the road still has
+> one curvature at a time. Nothing in `world/` has a `pathX`. (If you grep and find
+> `tube`, that is the gauge instrument, not a ramp.) This is the decision that is
+> actually blocking, and it did not get easier by being deferred.
 
 **D3 — Does the viewer ever steer?** Chat-as-input is the strongest engagement mechanic
 in this genre's history — Twitch Plays Pokémon's anarchy/democracy vote was invented
@@ -186,20 +212,42 @@ claim I made, not one the data forced.
 
 ## Not verified, and I am not claiming otherwise
 
-- **Sign legibility has never been tested against a real encoder.** §6.3 requires
-  rendering a sign, encoding it at the target bitrate, and iterating type design
-  against the *decoded* frames. Signs currently use `CanvasTexture` with the
-  luma-contrast rules applied by construction; troika SDF text needs npm and there is
-  no build step.
-- **No soak has been run.** `renderer.info` is exposed via `window.__ravio()` for
-  exactly that, and the geometry pool is allocated once, but "flat over 24 hours" is a
-  claim nobody has earned. The float32 drift class is *eliminated* by the conveyor
-  rather than mitigated, which is the one long-run property I will assert.
+- ~~**Sign legibility has never been tested against a real encoder.**~~ **It has, at
+  17:26.** `tools/legibility.sh` + `tools/legibility_motion.sh`: a synthesised approach,
+  90→900 px over 6 s, CBR at 10000/4500/2000 kbps against a `qp 0` reference, cropped to
+  the sign's computed rect per frame. Worst case **0.9927 luma SSIM at 2000 kbps**, at
+  the far end where theory says the damage should be. `CanvasTexture` is not a
+  compromise the encoder can detect and **troika is off the critical path.** Two false
+  results were produced and discarded on the way — §6.3 records both, and one of them
+  was the *same* whole-frame-SSIM error reintroduced one script after being fixed.
+- **The full-scene encode is still unmeasured.** The test put one sign on a flat
+  background. `backdrop.jpg` — the specific hazard §6.3 named — was then **removed**
+  rather than measured, replaced by procedural stars in `space.js` for exactly that
+  reason. Removal is not measurement. Road, dashes, crawl and HUD in one frame at
+  bitrate remains untested.
+- **No soak has been run — but there is now an instrument.** `POST /soak` +
+  `tools/soak_report.py`, sampling once a minute, arrival-stamped by the bridge, growth
+  measured within a page load, frame timing from foreground intervals only. The report
+  refuses to extrapolate a short span. **What it revealed on its first sample: a pane
+  that is not displayed runs at 1 fps** (`hidden_frac: 1`, `ms_p50: 999.9`), so the
+  frame-time half of §6.5 cannot be earned headless at all. The float32 drift class is
+  still *eliminated* by the conveyor rather than mitigated — the one long-run property
+  I will assert without a soak.
 - **`road-radio.html`'s 2D cockpit and painted sky are not ported.** ~250 lines of
-  canvas art; the HUD is plain DOM in the meantime.
+  canvas art. The sky question is now moot — `space.js` replaced it with something
+  better for the encoder — but the HUD is still plain DOM.
 - **The transcript-tailing loop is specced and unimplemented.** It is the only
   sub-second signal.
-- **Nothing is committed.** No git operations were run.
+- ~~**Nothing is committed.**~~ **`RAVIO/` is its own git repository** as of `c738a79`,
+  and `RAVIO/` is in the parent's sub-repo ignore list like every other. No remote;
+  nothing pushed. The vendored engine and sky are gitignored on purpose — one source of
+  truth, with `world/assets/PROVENANCE.json` holding the sha256 that makes drift
+  detectable. `dist/` (24 MB of captured evidence) and `.ravio/` (runtime state) are
+  also out.
+
+  One stale edge: `tools/vendor.py` still copies `backdrop.jpg`, 3 MB that nothing
+  imports since `space.js` landed. Harmless, and left rather than quietly dropped —
+  `PROVENANCE.json` is also the record of what *was* used.
 
 ---
 
@@ -211,6 +259,18 @@ python3 tools/vendor.py          # copies three.module.js + backdrop.jpg, record
 python3 bridge.py --once         # one pass, prints world.json + a probe block
 python3 bridge.py --port 8890    # serve the world at http://127.0.0.1:8890
 ```
+
+Measurement, once it is running:
+
+```
+python3 tools/soak_report.py --hours 24   # §6.5; refuses to extrapolate a short span
+python3 tools/dial_check.py               # the change-rate measurement that set S=300
+bash    tools/legibility.sh               # §6.3 static: needs chrome + ffmpeg
+bash    tools/legibility_motion.sh        # §6.3 approach: the one that actually bites
+```
+
+The soak needs a **displayed** window. Backgrounded, the page runs at 1 fps and the
+report will tell you so rather than average it in.
 
 The bridge reads `.amp/amp.db` **read-only** and never writes to amp. A console is
 optional: without one the derived ratings are simply absent and the road keeps driving.

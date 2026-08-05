@@ -491,6 +491,15 @@ from the signs, and that has not been measured.** Nor has the full scene with ro
 moving centreline dashes and HUD in frame. The honest claim is *the typography survives
 H.264 in isolation*, not *the stream will be legible*.
 
+**Answered later the same day, by removal rather than by measurement.** `world/space.js`
+replaced `backdrop.jpg` with a procedural star field: small bright points on near-black,
+seeded by a fixed `mulberry` PRNG so it is the same sky every run. Most of the frame is
+now flat, which costs the rate controller almost nothing, and the points are stable in
+world space so the encoder can track them. This does not mean the hazard above was
+measured — it means the specific thing that would have caused it is gone. **The
+full-scene test is still unrun**, and the deterministic seed exists for §6.5's soft
+restart: a sky that reshuffles on rebuild makes the restart visible in the output.
+
 **Two false results were produced and discarded on the way here**, both worth recording
 because both looked authoritative:
 
@@ -552,6 +561,49 @@ formula is untouched when `kind === 'main'`, **nothing that works today changes.
   `forceContextRestore` often unsupported). **Do not call `preventDefault()`** on
   context-lost — that promises a restore you may not be able to deliver, trading auto
   recovery for a permanent black screen. Log it, watchdog 5 s, tear down, rebuild.
+
+#### The instrument, built 2026-08-04 — `POST /soak` + `tools/soak_report.py`
+
+"Flat over 24 hours" was an assertion with nothing behind it. It now has a measurement
+path, which is not the same as having the result.
+
+The page samples `renderer.info` (geometries, textures, programs, calls, triangles),
+frame-time percentiles for the interval, and `performance.memory` when Chrome offers it,
+once a minute, and posts them. The bridge stamps **arrival** time and appends a line to
+`.ravio/soak.jsonl` — the page's own `uptime_s` is recorded but never trusted for order,
+so a tab that suspends and resumes cannot reorder the log by lying about its clock. A
+`KEEP` allowlist bounds what a sample can write.
+
+`tools/soak_report.py` is written to refuse rather than to flatter:
+
+- A span shorter than `--hours` is reported short and **never extrapolated.** Eight good
+  hours are eight hours, not "on track for 24".
+- Growth is measured **within one page load.** `uptime_s` going backwards is a reload,
+  and a reload that resets the heap is not evidence the heap is stable.
+- Frame timing comes from **foreground intervals only** (`hidden_frac < 0.05`).
+
+- Samples are grouped by **`sid`**, minted per page load, before anything else.
+- A per-hour slope fitted over *minutes* is withheld rather than printed.
+
+**Two findings from the first fifteen samples, both about the instrument.**
+
+*The log had two writers.* A second viewer had the page open, and the two `uptime_s`
+clocks interleaving in one file read as a single page reloading every minute — the
+report duly averaged a 7 MB heap against a 33 MB one and called the difference growth.
+Hence `sid`. Two viewers is not a bug; **a measurement that cannot tell them apart is.**
+
+*Then it cried wolf.* With that fixed, three samples over two minutes produced
+`heap_mb GROWING +31.22/h` — arithmetic, not evidence, from a metric that sawtooths with
+GC. Refusing to extrapolate a short span has to work in **both** directions, so slopes
+are now withheld below 10 samples / 0.5 h and the row reads `moved, span too short`.
+
+That first rule earned itself immediately too. The opening sample came back
+`visibility: hidden`, `hidden_frac: 1`, `ms_p50: 999.9` — **a pane that is not displayed
+runs at 1 fps**, because rAF is suspended and even the 100 ms watchdog is throttled to a
+second. Averaging those intervals in would have flattered the result in exactly the
+direction the claim wants. It also means the frame-time half of this section **cannot be
+earned headless**; the memory half can, at 1 fps, but a leak driven by per-frame
+allocation will surface ~60× slower than it would on a displayed pane.
 
 ---
 
@@ -1275,30 +1327,124 @@ textures 16, draw calls 105.
 
 **Deferred from M2, deliberately:** troika SDF text needs npm and there is no build
 step, so signs use `CanvasTexture` at 1024×600 with §6.3's luma-contrast rules applied
-(white on near-black, 84px Arial Black, flat plates, no thin outlines). Distance
-legibility is therefore **unverified against a real encoder** — that test is a §6.3
-requirement and it has not been run. `road-radio.html`'s 2D cockpit and painted sky are
-also not ported: they are ~250 lines of canvas art whose behaviour I would be guessing
-at. The HUD is plain DOM in the meantime, which is also what §10 wants long-term.
+(white on near-black, 84px Arial Black, flat plates, no thin outlines).
+
+> **Superseded within the hour.** This paragraph originally ended "distance legibility is
+> therefore unverified against a real encoder — that test is a §6.3 requirement and it
+> has not been run." It was run: see §6.3's *MEASURED 2026-08-04*, worst case 0.9927 luma
+> SSIM at 2000 kbps against a `qp 0` reference. `CanvasTexture` at 1024×600 is not a
+> compromise the encoder can detect, and troika is no longer on the critical path. Left
+> visible rather than deleted because the reasoning that predicted the risk was sound;
+> only the conclusion expired.
+
+`road-radio.html`'s 2D cockpit and painted sky are also not ported: they are ~250 lines
+of canvas art whose behaviour I would be guessing at. The HUD is plain DOM in the
+meantime, which is also what §10 wants long-term.
+
+### M2.5 — the cockpit, the districts, and a hand on the controls — **DONE 2026-08-04**
+
+Not a planned milestone. It is what got built between M2 and this line, and it is
+recorded here because the build order otherwise reads as if nothing happened after the
+road first drew. Everything below is in `world/` and verified against a live bridge.
+
+**The world stopped being a rail.** `flyShip` gives the ship lateral and vertical
+velocity with soft walls — the corridor is a lane and leaving it is *resisted* rather
+than forbidden. `flyScrub` (PageUp/PageDown, **held**) scrubs the journal through the
+same acceleration model, because a per-press jump read as a cut: the value was right,
+the derivative was not. The ship still cannot overtake `baseM`; flying past the newest
+recorded milepost would render a future nobody has written, which invariant 3 forbids.
+Caught up, the speed *is* the arrival rate of new work.
+
+**Districts became reachable.** `{` / `}` and a pointer picker switch workspace through
+amp's own `/api/workspaces`; `[` / `]` cycle lanes. Per §7 a lane row carries no
+workspace, so this is a **write** at the dashboard, not a scenic transition — and amp
+refuses it outright while a worker is running (`do_workspace_use` rebinds every path the
+harness writes to). That refusal is now surfaced verbatim instead of being swallowed.
+
+**The dash became instruments.** `dash.js` draws a rack of seven **vacuum tubes**, one
+per rating. A tube either glows or it doesn't, so an unrecorded rating is a **dark
+tube** rather than a zeroed bar — invariant 6 rendered as hardware. `1`–`7` or a click
+puts one tube's reading on the monitor with amp's own `why` prose beside it; `bar` is
+drawn as the redline.
+
+**Quiet mileposts carry the lane's advertisement.** A milepost with nothing to report
+does not render blank: it renders the lane's authored direction as billboard copy
+(§7's *Advertisement signs*). All 31 lanes have one, so this is real text, not filler.
+
+**The narration lies on the road.** `crawl.js` textures spoken lines onto a plane along
+the corridor, riding the *same* `drive` odometer as the tarmac, so the crawl and the
+road move as one surface instead of sliding against each other. Perspective does the
+legibility work.
+
+**The sky became procedural.** `space.js` — see §6.3's addendum. Driven by an encoder
+result, not by taste.
+
+**And the cockpit can act.** `V` tips the eye down to the console; arrows select;
+`Enter` fires. The action list is fetched from `/controls.json`, which reads amp's own
+`/api/flow` — never hand-maintained — and `POST /act` refuses any route that is not in
+the set amp last published. The act then **comes back down the road as a sign**, weight
+6. The TV plays the amp console itself, proxied same-origin so its API works inside the
+frame; the honest cost of that proxy is stated at `bridge.py:849`.
+
+Per-viewer state (lane, district, tube, TV) lives in `localStorage`, not on the bridge:
+two viewers of one stream must not fight over each other's selection.
+
+**Three UI defects found by using it, all hiding one honest refusal.** `flash()` never
+cancelled its prior timer, so an older message's clear wiped a newer message; `poll()`
+blanked the same `#err` element every second, giving every message a ~1 s life; and
+`openPicker` had an async race where a slow fetch resolving after a newer open rewrote
+`innerHTML` and orphaned the rows already on screen — the buttons stayed visible and
+clicking them did nothing at all. Every open now carries a token. The lesson worth
+keeping: **capture what the POST actually returns rather than inferring from the UI.**
+Three layers of interface bug looked exactly like "amp is broken", and amp was correct
+throughout.
 
 ### M3 — exits and altitude (1 week)
 Path-indexed centreline (§6.4). Ramps become geometry. Altitude = rung. Advance-warning
 signs. Auto-navigation policy.
 **Proof:** force a rung retraction and watch the road *descend* to the lane.
 
+**Status after M2.5:** altitude already tracks the rung and eases toward it, and the
+corridor already bends with `corridorY`. What is **not** built is the part D2 asks
+about — there is still no path-indexed centreline, so the entire visible road has
+exactly one curvature at a time and a diverging ramp remains structurally
+inexpressible. Note that "tube" in the code means the **gauge** instrument, not an
+off-ramp; nothing in `world/` implements §6.4 yet.
+
 ### M4 — screens (3–4 days)
 VideoTexture drive-in playing Travelmonstr films. Preview screen via Electron OSR.
 Direction fields as billboards.
+
+**Status after M2.5:** direction fields **are** billboards, and the screen exists as a
+DOM iframe glued to the monitor rect — the amp console proxied same-origin,
+`code.traaviis.com`, and a lane's own `preview.py` instance when one is running. What
+remains is genuinely M4: no `VideoTexture`, so no Travelmonstr film has been played, and
+an iframe is not a texture — it cannot be occluded by the road, which §9 already
+predicted and is the same constraint that killed "any website on the drive-in".
 
 ### M5 — voice (1 week)
 Kokoro + local LLM + moderation + prebuffer + generation-id queue. On-screen `filtered`.
 **Proof:** force a moderation hit and a model failover, and confirm the gate holds on
 the fallback path.
 
+**Status after M2.5:** the gate is built and is on the *server* side of `POST /speak` —
+text is moderated there even when the caller took it from `/narration.json`, because a
+second client must not be able to reach the voice by a route that skips the filter. A
+Voicebox client at `127.0.0.1:17493` is wired, and `/voice.json` currently reports
+`available: false` with the road driving on unaffected: **voice absent is not an error
+condition for the stream.** The proof above is still unrun — no moderation hit and no
+failover has been forced against a live synthesiser.
+
 ### M6 — broadcast (3–4 days)
 Xvfb + Chrome + PipeWire + NVENC + MediaMTX + tee. `enableAutoStop:false`.
 **Proof:** a 24-hour soak with `renderer.info` and RSS logged every 5 minutes, before
 anything is public.
+
+**Status:** the soak instrument is built (§6.5) at a 1-minute cadence, and
+`tools/soak_report.py` renders the verdict. The soak itself has not been run. Note the
+constraint that instrument surfaced: **a pane that is not displayed runs at 1 fps**, so
+this proof requires a real displayed window — which is what Xvfb + Chrome is for, and
+is an argument for doing M6's plumbing *before* claiming M6's proof.
 
 **Do not reorder M0.**
 

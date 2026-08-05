@@ -6,7 +6,7 @@ earned. This tool is what earning it looks like: it reads the samples the
 renderer posted, and it will only say FLAT for a metric that actually did not
 move. Everything else it names.
 
-Three rules it does not bend:
+Rules it does not bend:
 
   * A span shorter than the window asked for is reported as short, never
     extrapolated. Eight good hours are eight hours, not "on track for 24".
@@ -14,9 +14,14 @@ Three rules it does not bend:
     throttled and the 250 ms watchdog drives the loop instead, so those
     numbers describe a suspended tab. Averaging them in would flatter the
     result in exactly the direction the claim wants.
-  * A drop in `uptime_s` is a page reload, which ends a session. Growth is
-    measured WITHIN a session; a reload that resets the heap is not evidence
-    that the heap is stable.
+  * Samples are grouped by `sid` -- the page that produced them -- before
+    anything else. Two viewers on one bridge write two clocks into one file.
+  * Within a page, a drop in `uptime_s` is a reload, which ends a session.
+    Growth is measured WITHIN a session; a reload that resets the heap is not
+    evidence that the heap is stable.
+  * A per-hour slope fitted over minutes is withheld, not printed. Refusing to
+    extrapolate a short span has to work in BOTH directions, or the tool just
+    cries wolf on every short run and stops being worth reading.
 
     python3 tools/soak_report.py [--hours 24] [--path .ravio/soak.jsonl]
 """
@@ -29,6 +34,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 DEFAULT = HERE / ".ravio" / "soak.jsonl"
+
+# Below this, a fitted per-hour slope says more about the fit than the metric.
+MIN_SAMPLES, MIN_HOURS = 10, 0.5
 
 # What we track, and what counts as growth worth naming. Counts should not
 # grow at all -- the geometry pool is allocated once -- so the bar is low. The
@@ -71,18 +79,37 @@ def load(path):
 
 
 def sessions(rows):
-    """Split on page reload: uptime_s going backwards starts a new session."""
-    out, cur, prev = [], [], None
+    """Split into one list per page load.
+
+    Group by `sid` FIRST. Two tabs pointed at one bridge post two independent
+    `uptime_s` clocks into one file, and a naive split on "uptime went
+    backwards" reads that interleave as one page reloading every minute --
+    then averages two different heaps together and calls it growth. That
+    happened on the first eleven samples ever collected.
+
+    Within a sid, uptime going backwards is still a genuine reload.
+    """
+    groups, order = {}, []
     for r in rows:
-        u = r.get("uptime_s")
-        if prev is not None and isinstance(u, (int, float)) and u < prev - 1:
+        sid = r.get("sid") or "_nosid"
+        if sid not in groups:
+            groups[sid] = []
+            order.append(sid)
+        groups[sid].append(r)
+
+    out = []
+    for sid in order:
+        cur, prev = [], None
+        for r in groups[sid]:
+            u = r.get("uptime_s")
+            if prev is not None and isinstance(u, (int, float)) and u < prev - 1:
+                out.append(cur)
+                cur = []
+            if isinstance(u, (int, float)):
+                prev = u
+            cur.append(r)
+        if cur:
             out.append(cur)
-            cur = []
-        if isinstance(u, (int, float)):
-            prev = u
-        cur.append(r)
-    if cur:
-        out.append(cur)
     return out
 
 
@@ -121,7 +148,16 @@ def report(rows, want_hours):
     print("RAVIO soak — %d samples over %.2f h" % (len(rows), span_h))
     print("  first  %s" % t0.strftime("%Y-%m-%d %H:%M:%S%z"))
     print("  last   %s" % t1.strftime("%Y-%m-%d %H:%M:%S%z"))
-    print("  sessions (page loads): %d" % len(sess))
+    pages = {r.get("sid") or "_nosid" for r in rows}
+    print("  sessions (page loads): %d across %d distinct page%s"
+          % (len(sess), len(pages), "" if len(pages) == 1 else "s"))
+    if len(pages) > 1:
+        print("  ! more than one page is posting. That is legal — they are")
+        print("    separate viewers — but only ONE of them is the soak. Growth")
+        print("    below is read from a single page, never across them.")
+    if "_nosid" in pages:
+        print("  ! samples without a sid, from a page loaded before sid existed;")
+        print("    they are lumped together and may interleave two clocks.")
 
     # Gaps. A minute-cadence log with a 20-minute hole is not 20 minutes of
     # evidence that nothing happened.
@@ -163,8 +199,13 @@ def report(rows, want_hours):
     longest = max(sess, key=len)
     lt0 = longest[0]["_at"]
     lh = (longest[-1]["_at"] - lt0).total_seconds() / 3600.0
-    print("\nGrowth — longest unbroken session: %d samples, %.2f h"
-          % (len(longest), lh))
+    # A slope needs a span comparable to the metric's own period. Below this,
+    # the tool reports movement and declines to name a direction.
+    enough = len(longest) >= MIN_SAMPLES and lh >= MIN_HOURS
+    print("\nGrowth — longest unbroken session: %d samples, %.2f h%s"
+          % (len(longest), lh,
+             "" if enough else "  (below %d samples / %.2f h — slopes withheld)"
+             % (MIN_SAMPLES, MIN_HOURS)))
     verdicts = {}
     for key, group, bar, why in METRICS:
         pairs = [((r["_at"] - lt0).total_seconds() / 3600.0, get(r, key, group))
@@ -176,15 +217,22 @@ def report(rows, want_hours):
             continue
         sl = slope_per_hour(pairs)
         if min(vals) == max(vals):
+            # Exact equality means something at any sample count.
             tag = "FLAT"
         elif sl is None:
             tag = "too few samples"
+        elif not enough:
+            # A per-hour slope fitted over minutes is arithmetic, not evidence.
+            # Three samples of a sawtoothing heap will happily report +31/h and
+            # the tool would be crying wolf on every short run -- the same
+            # overclaim as extrapolating a short span, pointed the other way.
+            tag = "moved, span too short"
         elif sl > bar:
             tag = "GROWING %+.2f/h" % sl
         else:
             tag = "bounded %+.2f/h" % sl
         verdicts[key] = tag
-        print("  %-11s %-18s first %s  last %s  min %s  max %s"
+        print("  %-11s %-21s first %s  last %s  min %s  max %s"
               % (key, tag, vals[0], vals[-1], min(vals), max(vals)))
 
     # ---- the claim -------------------------------------------------------

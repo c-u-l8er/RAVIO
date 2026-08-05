@@ -669,6 +669,14 @@ function flyShip(dt) {
 const SOAK_MS = 60000;
 let soakWin = [], soakHidden = 0, soakTicks = 0, soakLast = null, soakN = 0;
 const soakT0 = performance.now();
+// Minted per page load, and the whole reason the log is readable. Two tabs on
+// one bridge post two independent `uptime_s` clocks into one file; without an
+// identity the report reads the interleave as one page reloading over and over
+// and then averages two different heaps together. Observed, not anticipated --
+// the first eleven samples were two pages and the growth numbers were garbage.
+const SOAK_SID = (self.crypto && crypto.randomUUID)
+  ? crypto.randomUUID().slice(0, 8)
+  : String(Math.random()).slice(2, 10);
 
 function soakFrame(ms) {
   soakWin.push(ms);
@@ -685,6 +693,7 @@ function soakSample(note) {
   const w = soakWin.slice().sort((a, b) => a - b);
   const sum = w.reduce((a, b) => a + b, 0);
   const s = {
+    sid: SOAK_SID,
     uptime_s: +((performance.now() - soakT0) / 1000).toFixed(1),
     frames,
     win: { n: w.length,

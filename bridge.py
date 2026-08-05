@@ -687,7 +687,7 @@ class SoakLog:
     the log by lying about `uptime_s`.
     """
 
-    KEEP = ("uptime_s", "frames", "win", "hidden_frac", "info", "heap_mb",
+    KEEP = ("sid", "uptime_s", "frames", "win", "hidden_frac", "info", "heap_mb",
             "drive", "shipM", "baseM", "journal", "boards", "world_at",
             "visibility", "note")
 
