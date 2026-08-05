@@ -1,0 +1,21 @@
+# Vendored across a git-tree boundary from ~/Projects/Travelmonstr.
+# Not committed here on purpose: one source of truth, and world/assets/PROVENANCE.json
+# records each file's source path + sha256 so drift is detectable. Run tools/vendor.py
+# to restore them.
+world/assets/three.module.js
+world/assets/backdrop.jpg
+world/assets/ravio_logo_cool.svg
+world/assets/ravio_logo_warm.svg
+
+# Build output and captured evidence (24 MB of PNGs); the packet is regenerated
+# by tools/build_packet.py.
+dist/
+
+# Runtime state. The journal is a cursor over amp's own database, not a source
+# of truth — bridge.py rebuilds it from amp_seq.
+.ravio/
+
+__pycache__/
+*.pyc
+
+.claude/

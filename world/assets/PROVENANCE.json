@@ -1,0 +1,35 @@
+{
+  "note": "Copied across a git-tree boundary. Never symlink. Re-run tools/vendor.py to refresh; a digest mismatch here against the source means the two trees have drifted.",
+  "vendored_at": "2026-08-04T16:59:51-0500",
+  "source_tree": "/home/travis/Projects/Travelmonstr",
+  "assets": [
+    {
+      "name": "three.module.js",
+      "source": "/home/travis/Projects/Travelmonstr/site/assets/three.module.js",
+      "sha256": "76dea8151bc9352aef3528b4262e249b2604f62543828328db978d060d61a495",
+      "bytes": 1272972,
+      "why": "three.js r160 ES module, byte-identical across 3 copies in the music tree"
+    },
+    {
+      "name": "backdrop.jpg",
+      "source": "/home/travis/Projects/Travelmonstr/tools/road/backdrop.jpg",
+      "sha256": "a841d7eae89d4147b9d7c525e131907f3820d29e76b9db4e22eb720e396b109a",
+      "bytes": 3019089,
+      "why": "the cosmic sky; tools/road/backdrop.jpg is a verbatim copy of banner.jpg"
+    },
+    {
+      "name": "ravio_logo_cool.svg",
+      "source": "/home/travis/Projects/Travelmonstr/tools/motif/assets/ravio_logo_cool.svg",
+      "sha256": "066061ba548060626a21d846be9cd17ddcd00eb4c0d1d2f5913a2b9fec6c18f8",
+      "bytes": 631,
+      "why": "cyan RAVIO wordmark"
+    },
+    {
+      "name": "ravio_logo_warm.svg",
+      "source": "/home/travis/Projects/Travelmonstr/tools/motif/assets/ravio_logo_warm.svg",
+      "sha256": "e719bad4f7e90cca6b9ce53daacdc2be8829d3d767d06ee1084f45c40470b1a9",
+      "bytes": 631,
+      "why": "amber RAVIO wordmark"
+    }
+  ]
+}

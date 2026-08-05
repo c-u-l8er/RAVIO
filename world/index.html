@@ -1,0 +1,1083 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RAVIO — the sky road</title>
+<style>
+  html,body { margin:0; height:100%; background:#03040a; overflow:hidden;
+              font-family:"Arial Black",Arial,Helvetica,sans-serif; color:#f3ead4;
+              user-select:none; }
+  #dashcv { position:fixed; inset:0; width:100%; height:100%;
+            display:block; pointer-events:auto; z-index:6;
+            cursor:default; }
+  /* The dashboard is a SCREEN-SPACE overlay, not a 3D surface, so a real
+     iframe can sit exactly on the monitor rect. None of the usual
+     problems apply: nothing in the scene has to occlude it. */
+  #tv { position:fixed; z-index:9; border:0; background:#04060c;
+        pointer-events:auto; }
+  #tv[hidden] { display:none; }
+  #gl { position:fixed; inset:0; display:block;
+        width:100%; height:100%; }   /* explicit: see note in resize() */
+
+  /* ---- cockpit -----------------------------------------------------------
+     The canopy and instruments are DOM, not 3D. Three reasons: text stays
+     natively crisp instead of going through a texture, it costs no draw calls,
+     and it is STATIC in screen space -- which the encoder loves, because an
+     unchanging region is nearly free and leaves bits for the signs. */
+  #cockpit { position:fixed; inset:0; pointer-events:none; z-index:8; }
+
+  /* Canopy: a dark frame with an angled aperture cut THROUGH it.
+     `evenodd` is load-bearing. Without it CSS uses nonzero winding, both the
+     outer rectangle and the inner aperture wind the same way, and the "hole"
+     is filled in -- so the canopy paints an opaque sheet over the entire
+     viewport and the whole 3D scene disappears behind a flat #0a0d18 field.
+     That is exactly what happened, and it looked like the renderer was broken
+     rather than like a frame with no window in it. */
+  /* A soft vignette, not a cut-out. The previous angular clip-path read as a
+     broken mask edged around the whole screen; the cockpit is the DASHBOARD,
+     so the frame should only darken the corners, never draw a shape. */
+  #canopy { position:absolute; inset:0;
+    background:radial-gradient(120% 95% at 50% 42%,
+      rgba(0,0,0,0) 55%, rgba(3,4,10,.55) 82%, rgba(3,4,10,.92) 100%); }
+  .strut { position:absolute; background:linear-gradient(90deg,#0b0f1c,#161c30,#0b0f1c);
+    box-shadow:0 0 10px rgba(0,0,0,.7); }
+  #strut-l { left:calc(50% - 340px); top:8%; width:9px; height:80%;
+             transform:skewX(6deg); opacity:.55; }
+  #strut-r { left:calc(50% + 331px); top:8%; width:9px; height:80%;
+             transform:skewX(-6deg); opacity:.55; }
+
+  .panel { position:absolute; background:rgba(6,9,20,.86);
+           border:1px solid rgba(255,184,77,.5); border-radius:8px;
+           padding:9px 13px; box-shadow:inset 0 0 22px rgba(45,226,230,.07); }
+  .k   { font:700 10px Arial; letter-spacing:.18em; color:#ffb84d; }
+  .v   { font:900 22px "Arial Black",Arial; line-height:1.12; }
+  .sub { font:600 11px Arial; color:#9aa2bd; }
+
+  #where { top:16px; left:18px; pointer-events:auto; }
+  .pick { cursor:pointer; border-bottom:1px dashed rgba(242,193,78,.45); }
+  .pick:hover { color:#F2C14E; }
+  /* The full list, so a district or lane is CHOSEN rather than nudged past.
+     Stepping one at a time is fine for two options and useless for thirty-one. */
+  #picker { margin-top:10px; max-height:52vh; overflow-y:auto;
+            border-top:1px solid rgba(242,193,78,.35); padding-top:8px;
+            min-width:230px; }
+  #picker[hidden] { display:none; }
+  .pk { display:flex; justify-content:space-between; gap:12px; align-items:baseline;
+        padding:5px 8px; border-radius:5px; cursor:pointer;
+        font:700 13px Arial; color:#e8e2d0; }
+  .pk:hover { background:rgba(242,193,78,.16); }
+  .pk.on { background:rgba(242,193,78,.24); color:#fff; }
+  .pk .rung { font:600 10px Arial; color:#8f8fa0; letter-spacing:.06em; }
+  .pk .rung.up { color:#7be3a0; }
+  .pkh { font:700 10px Arial; letter-spacing:.16em; color:#ffb84d;
+         padding:2px 8px 6px; }
+  #where .row { display:flex; align-items:center; gap:8px; }
+  .st { pointer-events:auto; cursor:pointer; background:rgba(242,193,78,.12);
+        border:1px solid rgba(242,193,78,.5); color:#F2C14E; border-radius:5px;
+        font:700 13px Arial; padding:1px 7px; line-height:1.3; }
+  .st:hover { background:rgba(242,193,78,.28); }
+  #odo   { top:16px; right:18px; text-align:right; }
+
+  /* instrument cluster, bottom centre, inside the canopy aperture */
+  #cluster { left:50%; transform:translateX(-50%); bottom:16px;
+             display:flex; gap:14px; align-items:flex-end; }
+  .gauge { min-width:70px; text-align:center; }
+  .dialwrap { position:relative; width:66px; height:40px; margin:0 auto 3px; }
+  .gv { font:900 16px "Arial Black",Arial; }
+
+  #say { position:absolute; left:50%; transform:translateX(-50%); bottom:auto; top:2%;
+         width:min(66ch,74vw); text-align:center;
+         background:rgba(4,6,14,.78); border-radius:8px; padding:9px 14px;
+         border:1px solid rgba(45,226,230,.22); }
+  #saytxt { font:900 20px "Arial Black",Arial; line-height:1.34; }
+  #saylog { margin-top:6px; font:600 11px Arial; color:#7f88a4; }
+  .filt   { color:#FF5DA2; font:700 11px Arial; margin-top:5px; }
+
+  #keys { position:absolute; left:18px; bottom:16px; font:600 11px Arial;
+          color:#6f7896; line-height:1.5; }
+  #err  { position:absolute; right:18px; bottom:16px; color:#FF5DA2;
+          font:700 12px Arial; max-width:40ch; text-align:right; }
+  /* Owned by flash(), NOT by poll() -- poll blanks #err every tick, so a
+     message sharing that element survived about one second. */
+  #msg  { position:absolute; left:50%; transform:translateX(-50%); top:12%;
+          font:700 15px Arial; color:#F2C14E; text-align:center;
+          background:rgba(4,6,14,.82); padding:7px 16px; border-radius:7px;
+          border:1px solid rgba(242,193,78,.45); }
+  #msg:empty { display:none; }
+</style>
+
+<canvas id="gl"></canvas>
+<canvas id="dashcv"></canvas>
+<iframe id="tv" hidden sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+
+<div id="cockpit">
+  <div id="canopy"></div>
+
+  <div id="where" class="panel">
+    <div class="k">DISTRICT</div>
+    <div class="row"><button class="st" data-a="ws-">◀</button>
+      <div class="v pick" id="ws" data-open="ws">—</div>
+      <button class="st" data-a="ws+">▶</button></div>
+    <div class="k" style="margin-top:7px">LANE</div>
+    <div class="row"><button class="st" data-a="lane-">◀</button>
+      <div class="v pick" id="lane" data-open="lane">—</div>
+      <button class="st" data-a="lane+">▶</button></div>
+    <div class="sub" id="phase">—</div>
+    <div id="picker" hidden></div>
+  </div>
+  <div id="odo" class="panel">
+    <div class="k">MILEPOST</div><div class="v" id="mp">0</div>
+    <div class="sub" id="alt">—</div>
+    <div class="sub" id="spd">—</div>
+  </div>
+
+  <div id="say">
+    <div id="saytxt" style="display:none"></div>
+    <div id="saylog" style="display:none"></div>
+    <div id="filt" class="filt"></div>
+  </div>
+
+  <div id="err"></div>
+  <div id="msg"></div>
+</div>
+
+<script type="module">
+import * as THREE from './assets/three.module.js';
+import { paintSign as drawSign, paintAd, SIGN_W, SIGN_H } from './sign.js';
+import { makeStars, makePlanets, makeWarp } from './space.js';
+import { drawDash, tvRect, hitTest } from './dash.js';
+import { makeCrawl } from './crawl.js';
+
+// ---------------------------------------------------------------------------
+// RAVIO — a ship flying a lane corridor through deep space.
+//
+// THE SEPARATION THAT MAKES CONTROLS POSSIBLE.
+// Invariant 1 says the WORLD may never move for a reason the viewer cannot read
+// off a sign. That constrains the corridor: its curvature is still a pure
+// readout of the dial, with no idle sway. It says nothing about the SHIP. So
+// the player flies freely inside a corridor whose shape is entirely determined
+// by the work. Two different things that were tangled together while the road
+// was a highway, and separating them costs the doctrine nothing.
+// ---------------------------------------------------------------------------
+
+const S = 300;                       // units per milepost (§8, measured)
+const PER = 9;                       // signs per side in flight
+const L = S * PER;
+const SIDE_X = 330;                  // clear of the +/-90 deck, not on top of it
+const CORRIDOR_HALF = 90;
+const PANEL_W = 132, PANEL_H = 77;
+const RIB_SEG = 150;
+const FAR = L + 12000;               // must clear the far star shell
+
+const scene = new THREE.Scene();
+// Fog only reaches the corridor, never the stars (they set fog:false), so deep
+// space stays black instead of washing to grey.
+scene.fog = new THREE.Fog(0x03040a, L * 0.5, L * 1.25);
+
+const camera = new THREE.PerspectiveCamera(64, 16 / 9, 1, FAR);
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setClearColor(0x03040a, 1);
+
+let lastW = 0, lastH = 0;
+function resize() {
+  const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
+  if (w === lastW && h === lastH) return;
+  lastW = w; lastH = h;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(w, h, false);   // CSS size is pinned to 100% in the
+                                   // stylesheet; see #gl there.
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  const dc = document.getElementById('dashcv');
+  const pr = Math.min(devicePixelRatio, 2);
+  dc.width = Math.round(w * pr); dc.height = Math.round(h * pr);
+}
+addEventListener('resize', resize); resize();
+setInterval(resize, 1000);
+
+const starLayers = makeStars(scene);
+const planets = makePlanets(scene);
+const updateWarp = makeWarp(scene);
+const crawl = makeCrawl(scene);
+
+// --- world feed ------------------------------------------------------------
+let world = null;
+const journal = new Map();
+let baseM = 0;        // the head: newest milepost the bridge has
+// The ship's OWN milepost. It lags the head and flies toward it.
+//
+// This is the fix for every sign being blank. baseM was the head, and signs
+// ahead were painted at baseM + depth/S -- mileposts that HAVE NOT HAPPENED
+// YET, so by construction not one of them could carry content. The ship flies
+// THROUGH recorded history toward the present instead: the signs ahead are
+// ones that already exist, and catching up to the head is what "live" means.
+let shipM = 0, shipPlaced = false;
+let dial = 0, dialPrev = 0, dialRate = 0;
+let altitudeTarget = 0, altitude = 0;
+
+async function poll() {
+  try {
+    const r = await fetch('world.json', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const w = await r.json();
+    world = w;
+    document.getElementById('err').textContent = '';
+    for (const row of w.mileposts || []) {
+      if (!journal.has(row.m)) journal.set(row.m, row);
+    }
+    if (w.cursor > baseM) baseM = w.cursor;
+    // First contact: drop in well behind the head so there is real history to
+    // fly through rather than an immediate stall at the present.
+    //
+    // Guarded by a FLAG, not by `shipM === 0`. The render loop increments shipM
+    // by ~0.0003 every frame from the moment the module loads, so by the time
+    // the first poll resolves shipM is already non-zero and a strict compare
+    // can never match. The ship then crawled up from milepost 0 through
+    // mileposts that predate the journal, and every sign was blank.
+    if (!shipPlaced && baseM > 0) {
+      shipPlaced = true;
+      const oldest = Math.min(...journal.keys());
+      // A saved milepost is only usable if the journal still HOLDS it -- amp
+      // prunes, and a restored position outside the window would drop the ship
+      // into a stretch with no signs at all.
+      const saved = prefs && prefs.shipM;
+      shipM = (saved && saved >= oldest && saved <= baseM)
+        ? saved
+        : Math.max(oldest, baseM - 240);
+    }
+
+    // Restore the rest once, against a world we can check it against.
+    if (!prefsApplied && (w.lanes || []).length) {
+      prefsApplied = true;
+      if (prefs) {
+        const here = (w.car && w.car.workspace) || null;
+        const want = here ? prefLanes[here] : null;
+        const row = (w.lanes || []).find(l => l.name === want);
+        if (row && (!here || row.workspace === here)) cockpit.lane = want;
+        if (prefs.ship) { ship.x = prefs.ship.x || 0; ship.y = prefs.ship.y || 0; }
+        if (prefs.look) cockpit.lookTarget = 1;
+        if (prefs.tube) cockpit.tube = prefs.tube;
+        for (const b of boards) b.m = null;
+        loadControls();
+      }
+    }
+    const ev = w.dial && typeof w.dial.evidence === 'number' ? w.dial.evidence : null;
+    if (ev !== null) { dialPrev = dial; dial = ev; dialRate = dial - dialPrev; }
+    else { dialRate *= 0.9; }
+    // A selected lane must belong to the district we are actually in. Clearing
+    // it only inside the district handlers was not enough: the workspace can
+    // move without going through them -- amp switches it, or the console's own
+    // picker does -- and then the HUD names a lane from somewhere else while
+    // the instruments, ads and controls all disagree about where you are.
+    // Checking it every poll makes it true no matter who moved the ground.
+    const districtNow = (w.car && w.car.workspace) || null;
+    if (districtNow && districtNow !== lastDistrict) {
+      if (lastDistrict) rememberLane(lastDistrict, cockpit.lane);
+      lastDistrict = districtNow;
+      const back = prefLanes[districtNow];
+      const ok = back && (w.lanes || []).some(
+        l => l.name === back && l.workspace === districtNow);
+      cockpit.lane = ok ? back : null;
+      cockpit.tube = null;
+      for (const b of boards) b.m = null;
+      loadControls();
+    }
+    if (cockpit.lane) {
+      const here = (w.car && w.car.workspace) || null;
+      const row = (w.lanes || []).find(l => l.name === cockpit.lane);
+      if (!row || (here && row.workspace !== here)) {
+        cockpit.lane = null;
+        cockpit.tube = null;
+        for (const b of boards) b.m = null;
+        loadControls(); queueSave();
+      }
+    }
+    const lane = cockpit.lane || (w.car && w.car.lane) || '';
+    const k = lane + '|' + JSON.stringify((w.directions || {})[lane] || null);
+    if (k !== adKey) { adKey = k; for (const b of boards) b.m = null; }
+    altitudeTarget = (w.car && w.car.altitude) || 0;
+    paintHud(w);
+  } catch (e) {
+    document.getElementById('err').textContent = 'bridge unreachable — ' + e.message;
+  }
+}
+setInterval(poll, 1000); poll();
+
+// The doctrine, unchanged: a pure readout of the dial's rate. No idle sway.
+function steer() { return 0.66 * Math.tanh(dialRate / 0.05); }
+function corridorX(depth) { return steer() * depth * depth * 0.00007; }
+// The corridor also RISES toward the lane's earned rung. Altitude is evidence.
+function corridorY(depth) { return (altitude - 150) * 0.22 * (depth / L); }
+
+// --- the road --------------------------------------------------------------
+// THE ROAD IS BACK. The previous revision replaced it with two thin rails and a
+// run of gate rings, on the theory that open space wants a corridor rather than
+// a surface. In practice it read as ABSENT -- there was nothing to fly along,
+// only markers suggesting where a thing used to be. A road is what makes the
+// motion legible and gives the signs somewhere to stand.
+//
+// So: a real deck, wide and flat, but LIT rather than paved -- a luminous
+// causeway hanging in space with no ground under it. Same ribbon construction
+// as the original highway (every strip bends by the identical corridorX, so
+// they stay locked together), just a different material story.
+const ribbons = [];
+function makeRibbon(color, x0, x1, yLift, opacity) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position',
+    new THREE.BufferAttribute(new Float32Array((RIB_SEG + 1) * 2 * 3), 3));
+  const idx = [];
+  for (let s = 0; s < RIB_SEG; s++) { const a = s * 2; idx.push(a, a+1, a+3, a, a+3, a+2); }
+  g.setIndex(idx);
+  scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+    color, transparent: opacity < 1, opacity,
+    side: THREE.DoubleSide, fog: true, depthWrite: opacity >= 1 })));
+  ribbons.push({ g, x0, x1, yLift });
+}
+const Z0 = 60, Z1 = -(L + 600);
+function updateRibbons() {
+  for (const rb of ribbons) {
+    const p = rb.g.attributes.position.array;
+    for (let s = 0; s <= RIB_SEG; s++) {
+      const t = s / RIB_SEG, z = Z0 + (Z1 - Z0) * t;
+      const d = Math.max(0, -z);
+      const cx = corridorX(d), cy = corridorY(d) + rb.yLift, o = s * 6;
+      p[o]     = rb.x0 + cx; p[o+1] = cy; p[o+2] = z;
+      p[o+3]   = rb.x1 + cx; p[o+4] = cy; p[o+5] = z;
+    }
+    rb.g.attributes.position.needsUpdate = true;
+  }
+}
+// deck, then inner glow lanes, then bright edge rails -- painter's order by lift
+makeRibbon(0x1a2340, -CORRIDOR_HALF, CORRIDOR_HALF, 0, 1);
+makeRibbon(0x27508c, -CORRIDOR_HALF * 0.62, CORRIDOR_HALF * 0.62, 0.2, 0.55);
+makeRibbon(0x2DE2E6, -CORRIDOR_HALF, -CORRIDOR_HALF + 4, 0.5, 1);
+makeRibbon(0x2DE2E6, CORRIDOR_HALF - 4, CORRIDOR_HALF, 0.5, 1);
+
+// centreline dashes -- the near-field speed cue the rings were standing in for
+const DASHN = 46, DASH_GAP = 78;
+const dashes = [];
+const dashMat = new THREE.MeshBasicMaterial({ color: 0xffd47a });
+for (let i = 0; i < DASHN; i++) {
+  const d = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 30), dashMat);
+  d.rotation.x = -Math.PI / 2;
+  scene.add(d); dashes.push(d);
+}
+
+// --- floating signs --------------------------------------------------------
+// No poles, no gantries: this is open space, so a sign HANGS beside the ship and
+// turns to face it. Billboarding also removes the perspective foreshortening
+// that was costing legibility on the angled roadside panels.
+const boards = [];
+function mkBoard(side, i) {
+  const c = document.createElement('canvas');
+  c.width = SIGN_W; c.height = SIGN_H;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const grp = new THREE.Group();
+  const glow = new THREE.Mesh(
+    new THREE.PlaneGeometry(PANEL_W * 1.06, PANEL_H * 1.1),
+    new THREE.MeshBasicMaterial({ color: 0x2DE2E6, transparent: true,
+      opacity: 0.13, depthWrite: false }));
+  glow.position.z = -0.8;
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: false }));
+  grp.add(glow); grp.add(panel);
+  scene.add(grp);
+  boards.push({ grp, side, i, ctx: c.getContext('2d'), tex, m: null,
+                // a stable per-sign offset so the field looks scattered rather
+                // than like two tidy rows, but is IDENTICAL every run
+                yOff: ((i * 37) % 11 - 5) * 11,
+                xOff: ((i * 53) % 7) * 9 });
+}
+for (let i = 0; i < PER; i++) { mkBoard(+1, i); mkBoard(-1, i); }
+
+function paintSign(b, m) {
+  if (b.m === m && b.paintedFor === adKey) return;
+  b.m = m; b.paintedFor = adKey;
+  const row = journal.get(m);
+  // A quiet milepost has nothing to REPORT, so it carries the lane's ad copy
+  // instead of the word `unrecorded` seven times in a row. A row with real
+  // content always wins -- an ad must never stand in for something that
+  // actually happened.
+  const dir = (world && world.directions) || {};
+  const lane = cockpit.lane || (world && world.car && world.car.lane) || null;
+  if ((!row || row.kind === 'quiet') && dir[lane]
+      && paintAd(b.ctx, m, lane, dir[lane])) {
+    b.tex.needsUpdate = true;
+    return;
+  }
+  drawSign(b.ctx, m, row);
+  b.tex.needsUpdate = true;
+}
+// bumped whenever the ad source changes, so signs repaint without being told
+let adKey = '';
+
+// --- ship ------------------------------------------------------------------
+// The player's offset INSIDE the corridor. The corridor's own shape is the
+// work's; this is the pilot's.
+const ship = { x: 0, y: 0, vx: 0, vy: 0, roll: 0, boost: 0 };
+// `look` 0..1 pans the pilot's eye down into the cockpit. The 3D camera tilts
+// with it, so looking at the controls genuinely means looking AWAY from the
+// road rather than opening a menu over it.
+const cockpit = { look: 0, lookTarget: 0, sel: 0, actions: [], screens: [],
+                  stage: null, firing: null, result: null, tv: null,
+                  lane: null, tube: null };
+
+// --- persistence -----------------------------------------------------------
+// What the pilot chose is theirs and should survive a refresh. Kept in
+// localStorage rather than on the bridge because it is per-VIEWER state: two
+// people watching the same harness may reasonably be looking at different
+// lanes, and the bridge has no business holding one of them as the truth.
+//
+// Restored values are treated as UNTRUSTED -- a lane may have been renamed,
+// a district may have moved, the journal may have been pruned past a saved
+// milepost. Everything is re-validated against the live world before it is
+// applied, by the same guard that runs every poll.
+const PREFS_KEY = 'ravio.prefs.v1';
+
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      v: 1,
+      lanes: prefLanes,          // remembered PER DISTRICT, see note below
+      tube: cockpit.tube,
+      look: cockpit.lookTarget > 0.5 ? 1 : 0,
+      tv: cockpit.tv ? cockpit.tv.url : null,
+      shipM: Math.round(shipM) || null,
+      ship: { x: Math.round(ship.x), y: Math.round(ship.y) },
+      at: Date.now(),
+    }));
+  } catch (e) { /* private mode, quota -- never worth breaking flight over */ }
+}
+
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    return (d && d.v === 1) ? d : null;
+  } catch (e) { return null; }
+}
+
+let prefs = loadPrefs();
+let prefsApplied = false;
+// One remembered lane per district. A single `lane` was ambiguous the moment
+// you switched away and back: dropping it lost the choice, keeping it named a
+// lane from the wrong district. Keyed by district, both readings are satisfied
+// -- leaving a district parks your lane there, returning picks it back up.
+let prefLanes = (prefs && prefs.lanes) || {};
+let lastDistrict = null;
+
+function rememberLane(district, lane) {
+  if (!district) return;
+  if (lane) prefLanes[district] = lane; else delete prefLanes[district];
+  queueSave();
+}
+
+// Debounced: selections change in bursts (arrow-stepping a list), and writing
+// on every one of them is pointless churn.
+let saveTimer = null;
+function queueSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(savePrefs, 400);
+}
+addEventListener('beforeunload', savePrefs);
+
+// [ and ] walk the lane roster; { and } switch WORKSPACE, which is a write and
+// goes through the proxy exactly as the console's own picker would.
+function cycleLane(dir) {
+  const roster = ((world && world.lanes) || []).map(l => l.name);
+  if (!roster.length) return;
+  const cur = cockpit.lane || (world.car && world.car.lane);
+  const i = Math.max(0, roster.indexOf(cur));
+  cockpit.lane = roster[(i + dir + roster.length) % roster.length];
+  rememberLane(lastDistrict, cockpit.lane);
+  for (const b of boards) b.m = null;          // repaint ads for the new lane
+  loadControls();
+}
+
+async function cycleWorkspace(dir) {
+  // Three things were wrong here and each one alone was enough to make the
+  // district button do nothing:
+  //   1. the list lives at `workspace.list`, not `workspaces` or `list`
+  //   2. entries are keyed by `slug`; `name` is a human label ("core
+  //      development") that /api/workspace/use does not accept
+  //   3. `use` REFUSES while anything is in flight, and it says why -- that
+  //      reason is the most useful thing on the screen when it happens, so it
+  //      is surfaced rather than swallowed.
+  try {
+    const r = await fetch('api/workspaces', { cache: 'no-store' });
+    const d = await r.json();
+    const list = ((d.workspace || {}).list) || [];
+    if (!list.length) { flash('no workspaces listed'); return; }
+    const cur = (d.workspace || {}).current;
+    const i = Math.max(0, list.findIndex(w => w.slug === cur));
+    const next = list[(i + dir + list.length) % list.length];
+
+    const p = await fetch('api/workspace/use', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: next.slug }) });
+    let out = {};
+    try { out = await p.json(); } catch (e) { /* keep the status */ }
+
+    if (out && out.ok === false) {
+      flash('refused — ' + (out.error || out.why || 'amp declined'));
+      return;
+    }
+    if (!p.ok) { flash('refused · HTTP ' + p.status); return; }
+
+    // the ground moved -- the poll's district-change block does the swap,
+    // including parking this district's lane for when we come back
+    flash('district · ' + next.slug);
+  } catch (e) { flash('workspace failed · ' + e.message); }
+}
+
+let flashTimer = null;
+function flash(msg) {
+  // Cancel the previous timer. Without this, an older flash's 5s clear fires
+  // while a NEWER message is on screen and wipes it -- which is how three
+  // refused district switches reported no reason at all.
+  clearTimeout(flashTimer);
+  cockpit.result = msg;
+  const el = document.getElementById('msg');
+  if (el) el.textContent = msg;
+  flashTimer = setTimeout(() => {
+    cockpit.result = null;
+    const e2 = document.getElementById('msg');
+    if (e2) e2.textContent = '';
+  }, 6000);
+}
+
+// Scrub velocity, in mileposts/sec, integrated like ship.vx/vy.
+function rowCount() {
+  return (cockpit.screens || []).length + (cockpit.actions || []).length;
+}
+let scrubV = 0;
+function flyScrub(dt) {
+  const accel = 9, damp = 3.4;
+  let want = 0;
+  if (keys.has('pageup')) want += 1;
+  if (keys.has('pagedown')) want -= 1;
+  if (keys.has('end')) want += 3;
+  if (keys.has('home')) want -= 3;
+  scrubV += want * accel * dt;
+  scrubV -= scrubV * damp * dt;
+  if (Math.abs(scrubV) < 0.01) { scrubV = 0; return 0; }
+  const oldest = journal.size ? Math.min(...journal.keys()) : 1;
+  const before = shipM;
+  shipM = Math.max(oldest, Math.min(baseM, shipM + scrubV * dt));
+  if (shipM === before) scrubV = 0;          // hit an end; stop pushing
+  return shipM - before;
+}
+
+// The ONE place the renderer causes a write. It posts to the bridge, which
+// refuses any route amp did not itself publish for this lane -- so what can be
+// fired is defined by amp, not here.
+// Enter on a SCREEN row puts that page on the TV; Enter on an ACTION row fires
+// it. Rows are screens first, then actions, so the selection index spans both.
+async function fireSelected() {
+  const scr = cockpit.screens || [];
+  if (cockpit.sel < scr.length) {
+    const t = scr[cockpit.sel];
+    cockpit.tv = (cockpit.tv && cockpit.tv.url === t.url) ? null : t;
+    cockpit.result = cockpit.tv ? ('showing · ' + t.label) : 'screen cleared';
+    queueSave();
+    setTimeout(() => { cockpit.result = null; }, 4000);
+    return;
+  }
+  const a = cockpit.actions[cockpit.sel - scr.length];
+  if (!a || cockpit.firing) return;
+  cockpit.firing = a.label || a.id;
+  cockpit.result = null;
+  try {
+    const r = await fetch('act', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ post: a.post, body: a.body || {}, label: a.label }),
+    });
+    const d = await r.json();
+    cockpit.result = d.ok ? ('sent · ' + (a.label || a.id))
+                          : ('refused · ' + (d.error || r.status));
+  } catch (err) {
+    cockpit.result = 'failed · ' + err.message;
+  }
+  cockpit.firing = null;
+  setTimeout(() => { cockpit.result = null; }, 6000);
+  loadControls();
+}
+const keys = new Set();
+addEventListener('keydown', e => {
+  keys.add(e.key.toLowerCase());
+  const k = e.key.toLowerCase();
+  if (k === 'c') { ship.x = 0; ship.y = 0; ship.vx = 0; ship.vy = 0; }
+  if (k === 'v') cockpit.lookTarget = cockpit.lookTarget > 0.5 ? 0 : 1;
+  if (k === '[') cycleLane(-1);
+  if (k === ']') cycleLane(+1);
+  if (k === '{') cycleWorkspace(-1);
+  if (k === '}') cycleWorkspace(+1);
+  // 1-7 select a vacuum tube and put its reading on the monitor
+  if (k >= '1' && k <= '7') {
+    const names = Object.keys(gaugesFor(cockpit.lane));
+    const t = names[Number(k) - 1];
+    cockpit.tube = (cockpit.tube === t) ? null : t; queueSave();
+  }
+  // PageUp/PageDown are HELD, not tapped: they feed the same acceleration model
+  // the flight controls use, so scrubbing the journal feels like flying rather
+  // than teleporting. A per-press jump read as a cut, which is what "too jumpy"
+  // was -- the value was right, the derivative was not.
+  if (k === 'pageup' || k === 'pagedown' || k === 'home' || k === 'end')
+    e.preventDefault();
+  if (k === 'enter' && cockpit.lookTarget > 0.5) fireSelected();
+  if (cockpit.lookTarget > 0.5) {
+    if (k === 'arrowdown') cockpit.sel = Math.min(rowCount() - 1, cockpit.sel + 1);
+    if (k === 'arrowup')   cockpit.sel = Math.max(0, cockpit.sel - 1);
+  }
+  if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(e.key.toLowerCase()))
+    e.preventDefault();
+});
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());   // else a held key sticks forever
+
+function flyShip(dt) {
+  const ax = 260, ay = 190, damp = 2.6;
+  let tx = 0, ty = 0;
+  if (keys.has('a') || keys.has('arrowleft')) tx -= 1;
+  if (keys.has('d') || keys.has('arrowright')) tx += 1;
+  if (keys.has('w') || keys.has('arrowup')) ty += 1;
+  if (keys.has('s') || keys.has('arrowdown')) ty -= 1;
+  ship.boost = keys.has('shift') ? Math.min(1, ship.boost + dt * 2)
+                                 : Math.max(0, ship.boost - dt * 1.5);
+  ship.vx += tx * ax * dt; ship.vy += ty * ay * dt;
+  ship.vx -= ship.vx * damp * dt; ship.vy -= ship.vy * damp * dt;
+  ship.x += ship.vx * dt; ship.y += ship.vy * dt;
+  // Soft walls: the corridor is a lane, and leaving it should feel resisted
+  // rather than blocked -- a hard clamp reads as a bug.
+  const lim = CORRIDOR_HALF * 1.6;
+  if (Math.abs(ship.x) > lim) { ship.x += (Math.sign(ship.x)*lim - ship.x) * 4 * dt; }
+  ship.y = Math.max(-70, Math.min(120, ship.y));
+  ship.roll += (-tx * 0.28 - ship.roll) * Math.min(1, dt * 5);
+}
+
+// --- frame -----------------------------------------------------------------
+let drive = 0, frames = 0;
+let last = performance.now(), lastTick = last;
+
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.1); last = now; frames++; lastTick = now;
+
+  const base = (world && world.car && world.car.speed_u) || 5;
+  const speed = base * (1 + ship.boost * 4.5);
+  // Never overtake the head. Flying past the newest recorded milepost would be
+  // rendering a future nobody has written, which invariant 3 forbids. When the
+  // ship catches up it paces the arrival of new mileposts -- which is exactly
+  // what "the speed is the backlog" means, now visible as motion.
+  const scrubbed = flyScrub(dt);
+  drive += scrubbed * S;
+  const headroom = Math.max(0, baseM - shipM);
+  const wantM = speed * dt / S;
+  const stepM = Math.min(wantM, Math.max(headroom - 0.5, 0));
+  shipM += stepM;
+  // The corridor scrolls with the ship, but keeps a slow crawl when caught up
+  // so the scene breathes instead of freezing on a held frame.
+  drive += Math.max(stepM * S, speed * dt * 0.12);
+  altitude += (altitudeTarget - altitude) * Math.min(1, dt * 0.5);
+  flyShip(dt);
+
+  updateRibbons();
+  updateWarp(drive, speed, ship.x, ship.y);
+  crawl.update(drive, corridorX, corridorY);
+
+  for (let i = 0; i < DASHN; i++) {
+    const total = DASHN * DASH_GAP;
+    const dz = -(((i * DASH_GAP - drive) % total + total) % total) + 60;
+    const d = Math.max(0, -dz);
+    dashes[i].position.set(corridorX(d), corridorY(d) + 0.6, dz);
+  }
+
+  const span = PER * S;
+  for (const b of boards) {
+    const off = b.i * S + (b.side > 0 ? 0 : S / 2);
+    const z = -(((off - drive) % span + span) % span) + 60;
+    const d = Math.max(0, -z);
+    b.grp.position.set(
+      b.side * (SIDE_X + b.xOff) + corridorX(d),
+      corridorY(d) + 96 + b.yOff,
+      z);
+    b.grp.lookAt(camera.position);          // face the pilot, always
+    paintSign(b, Math.round(shipM + d / S));
+  }
+
+  for (const p of planets) {
+    p.group.rotation.y += p.spin * dt;
+    p.group.position.z += speed * dt * 0.06;      // slowly pass by
+    if (p.group.position.z > 1200) p.group.position.z -= 11000;
+  }
+  for (const l of starLayers) {
+    l.pts.position.x = -ship.x * l.drift;
+    l.pts.position.y = -ship.y * l.drift * 0.6;
+    l.pts.rotation.y = drive * l.spin;
+    l.pts.rotation.z = drive * l.spin * 0.25;
+  }
+
+  camera.position.set(ship.x, 46 + ship.y, 40);
+  camera.rotation.z = ship.roll;
+  camera.lookAt(corridorX(L*0.30) + ship.x*0.25,
+                corridorY(L*0.30) + 6 + ship.y*0.35 - cockpit.look * 190,
+                -L*0.30 + cockpit.look * L*0.22);
+  camera.rotation.z = ship.roll;            // lookAt clears roll; reapply
+
+  // looking down tilts the eye toward the console
+  cockpit.look += (cockpit.lookTarget - cockpit.look) * Math.min(1, dt * 4);
+
+  renderer.render(scene, camera);
+
+  const dc = document.getElementById('dashcv');
+  const dctx = dc.getContext('2d');
+  placeTv(dc);
+  const shownGauges = gaugesFor(cockpit.lane);
+  const g = shownGauges;
+  const ev = g.evidence && typeof g.evidence.value === 'number' ? g.evidence.value : null;
+  drawDash(dctx, dc.width, dc.height, {
+    look: cockpit.look,
+    roll: -ship.roll * 2.4,
+    milepost: Math.round(shipM),
+    speed, backlog: (world && world.backlog) || 0,
+    speedNorm: Math.min(1, speed / 30),
+    steer: steer(),
+    evidence: ev,
+    rung: (world && world.dial && world.dial.rung) || null,
+    altitude: (world && world.car && world.car.altitude) || 0,
+    gauges: g,
+    lane: cockpit.lane || (world && world.car && world.car.lane) || null,
+    tube: cockpit.tube,
+    stage: cockpit.stage,
+    actions: cockpit.actions,
+    sel: cockpit.sel,
+    screens: cockpit.screens, tv: cockpit.tv,
+    firing: cockpit.firing, result: cockpit.result,
+  });
+  document.getElementById('mp').textContent = Math.round(shipM).toLocaleString();
+}
+
+function loop(now) { requestAnimationFrame(loop); frame(now); }
+requestAnimationFrame(loop);
+setInterval(() => {
+  const now = performance.now();
+  if (now - lastTick > 250) frame(now);
+}, 100);
+
+// Keep the iframe glued to the monitor's screen rect. The rect comes from the
+// same transform the canvas uses, so the page sits inside the bezel exactly.
+function placeTv(dc) {
+  const tv = document.getElementById('tv');
+  const want = cockpit.tv && cockpit.look > 0.35;
+  // The flight HUD sits at z-index 5 and the TV at 7, so the panels did not
+  // overlap the page -- they were simply BURIED under it, half-visible at the
+  // edges and fighting the console's own chrome. While a page is up they are
+  // hidden outright: you are reading the editor, not flying.
+  const chrome = want ? 'hidden' : 'visible';
+  for (const id of ['where', 'odo', 'say']) {
+    const el = document.getElementById(id);
+    if (el) el.style.visibility = chrome;
+  }
+  if (!want) {
+    if (!tv.hidden) { tv.hidden = true; tv.removeAttribute('src');
+                      delete tv.dataset.url; }
+    return;
+  }
+  if (tv.dataset.url !== cockpit.tv.url) {
+    tv.dataset.url = cockpit.tv.url; tv.src = cockpit.tv.url;
+  }
+  const r = tvRect(cockpit.look, (cockpit.actions || []).length,
+                   dc.width, dc.height, true);
+  const pr = dc.width / innerWidth;
+  tv.hidden = false;
+  tv.style.left = (r.x / pr) + 'px';
+  tv.style.top = (r.y / pr) + 'px';
+  tv.style.width = (r.w / pr) + 'px';
+  tv.style.height = (r.h / pr) + 'px';
+}
+
+// Ratings for whichever lane is SELECTED, falling back to the console's own
+// when nothing is picked. A lane outside the current district has no live
+// ratings, so it returns empty rather than borrowing another lane's.
+function gaugesFor(lane) {
+  if (!world) return {};
+  if (!lane || lane === (world.car && world.car.lane)) return world.gauges || {};
+  const row = (world.lanes || []).find(l => l.name === lane);
+  return (row && row.gauges) || {};
+}
+
+window.__ravio = () => ({
+  shownLane: cockpit.lane || (world && world.car && world.car.lane) || null,
+  shownGauges: Object.fromEntries(Object.entries(gaugesFor(cockpit.lane))
+    .map(([k, v]) => [k, v && v.value])),
+  frames, drive, baseM, journal: journal.size, ship: { x: +ship.x.toFixed(1), y: +ship.y.toFixed(1) },
+  size: { w: lastW, h: lastH }, steer: steer(), altitude: +altitude.toFixed(1),
+  info: { geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          calls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles },
+  signs: boards.map(b => b.m),
+});
+
+// --- narration -------------------------------------------------------------
+let voices = [];
+function loadVoices() { try { voices = speechSynthesis.getVoices() || []; } catch (e) { voices = []; } }
+if (typeof speechSynthesis !== 'undefined') {
+  loadVoices(); speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+}
+let lastSpokenText = null;
+let voiceOn = false;          // Voicebox reachable?
+let audioEl = null;
+
+(async () => {
+  try {
+    const d = await (await fetch('voice.json', { cache: 'no-store' })).json();
+    voiceOn = !!d.available;
+  } catch (e) { voiceOn = false; }
+})();
+setInterval(async () => {
+  try {
+    const d = await (await fetch('voice.json', { cache: 'no-store' })).json();
+    voiceOn = !!d.available;
+  } catch (e) { voiceOn = false; }
+}, 60000);
+
+// Voicebox when it is there, the browser's own voices when it is not, and the
+// caption alone when neither. Each step down is silent and none of them can
+// stall the flight.
+async function speak(text) {
+  if (voiceOn) {
+    try {
+      const r = await fetch('speak', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }) });
+      if (r.ok) {
+        const blob = await r.blob();
+        if (audioEl) { audioEl.pause(); URL.revokeObjectURL(audioEl.src); }
+        audioEl = new Audio(URL.createObjectURL(blob));
+        audioEl.play().catch(() => {});
+        return;
+      }
+      if (r.status === 503) voiceOn = false;      // it went away; stop trying
+    } catch (e) { voiceOn = false; }
+  }
+  if (voices.length) {
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.98; u.pitch = 0.95; speechSynthesis.speak(u);
+  }
+}
+async function narrate() {
+  try {
+    const r = await fetch('narration.json', { cache: 'no-store' });
+    if (!r.ok) return;
+    const n = await r.json();
+    if (n.next && n.next.text && n.next.text !== lastSpokenText) {
+      lastSpokenText = n.next.text;
+      document.getElementById('saytxt').textContent = n.next.text;
+      speak(n.next.text);
+    }
+    document.getElementById('saylog').textContent =
+      (n.spoken || []).slice(1, 3).map(s => s.text).join('   ·   ');
+
+    const f = (n.filtered || [])[0];
+    document.getElementById('filt').textContent =
+      f ? 'FILTERED · ' + f.gate + ' · ' + f.reason : '';
+  } catch (e) { /* narration never stalls the flight */ }
+}
+setInterval(narrate, 4000); narrate();
+
+// The road crawl carries the ORCHESTRATOR thread -- the actual conversation
+// driving the work -- rather than the narrator's own commentary. Same origin
+// now that the console is proxied, so it is a plain fetch.
+async function loadChat() {
+  try {
+    // the briefing, not the raw note stream
+    const r = await fetch('api/chat?brief=1', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    const msgs = (d.messages || []).filter(m => m && m.text);
+    crawl.repaint(msgs.slice(-5).reverse().map(
+      m => (m.lane ? '[' + m.lane + '] ' : '') + m.text));
+  } catch (e) { /* the crawl is decoration; flight is not */ }
+}
+setInterval(loadChat, 12000); loadChat();
+
+async function loadControls() {
+  try {
+    const q = cockpit.lane ? ('?lane=' + encodeURIComponent(cockpit.lane)) : '';
+    const r = await fetch('controls.json' + q, { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json();
+    // Only actions amp will actually accept a POST for. An entry with no route
+    // is a tab link in the console, not a control, and showing it as one would
+    // be a button that cannot do what it says.
+    cockpit.actions = (d.actions || []).filter(a => a.post);
+    cockpit.stage = d.stage;
+    cockpit.screens = d.screens || [];
+    // the bridge needs the body amp published, not one invented here
+    cockpit.actions.forEach((a, i) => { a.body = (d.actions[i] || {}).body; });
+    cockpit.sel = Math.min(cockpit.sel, Math.max(0, cockpit.actions.length - 1));
+  } catch (e) { /* controls are optional; flight is not */ }
+}
+setInterval(loadControls, 15000); loadControls();
+
+// ---- pointer input --------------------------------------------------------
+// Everything reachable by key is reachable by click. Keyboard alone was a trap:
+// it only works while the document holds focus, and clicking into the embedded
+// console takes focus away for good.
+// ---- the expandable picker ------------------------------------------------
+const picker = document.getElementById('picker');
+let pickerMode = null;
+
+function closePicker() {
+  pickerToken++;                       // invalidate anything in flight
+  pickerMode = null; picker.hidden = true; picker.innerHTML = '';
+}
+
+// Every open gets a token. A slow fetch that resolves after a NEWER open must
+// not write its rows, because doing so replaces the DOM nodes the user is
+// currently looking at -- the old buttons stay on screen but are detached, so
+// clicking them silently does nothing. That is exactly how district switches
+// failed intermittently with no error: the click never reached a live handler.
+let pickerToken = 0;
+
+async function openPicker(mode) {
+  if (pickerMode === mode) { closePicker(); return; }
+  const token = ++pickerToken;
+  pickerMode = mode;
+  picker.hidden = false;
+  picker.innerHTML = '<div class="pkh">loading…</div>';
+
+  if (mode === 'lane') {
+    if (token !== pickerToken) return;
+    const cur = cockpit.lane || (world && world.car && world.car.lane);
+    // Only the lanes of the district you are actually in. The roster carries
+    // all 31 across 7 workspaces, and offering a lane the console cannot act on
+    // is offering a control that will refuse -- the picker should not be able
+    // to put you somewhere the harness is not.
+    const here = (world && world.car && world.car.workspace) || null;
+    const all = ((world && world.lanes) || []);
+    const rows = here ? all.filter(l => l.workspace === here) : all;
+    picker.innerHTML = '<div class="pkh">' + rows.length + ' LANES · '
+      + String(here || '—').toUpperCase() + '</div>';
+    for (const l of rows) {
+      const el = document.createElement('div');
+      el.className = 'pk' + (l.name === cur ? ' on' : '');
+      // the rung is shown here because it is the reason to pick one lane over
+      // another, and it is already on the roster
+      el.innerHTML = '<span>' + l.name + '</span><span class="rung'
+        + (l.rung ? ' up' : '') + '">' + (l.rung || 'unrecorded') + '</span>';
+      el.onclick = () => {
+        cockpit.lane = l.name;
+        rememberLane(l.workspace || lastDistrict, l.name);
+        for (const b of boards) b.m = null;
+        loadControls(); closePicker();
+      };
+      picker.appendChild(el);
+    }
+    return;
+  }
+
+  try {
+    const d = await (await fetch('api/workspaces', { cache: 'no-store' })).json();
+    if (token !== pickerToken) return;     // a newer open superseded this one
+    const list = ((d.workspace || {}).list) || [];
+    const cur = (d.workspace || {}).current;
+    picker.innerHTML = '<div class="pkh">' + list.length + ' DISTRICTS</div>';
+    for (const w of list) {
+      const el = document.createElement('div');
+      el.className = 'pk' + (w.slug === cur ? ' on' : '');
+      el.innerHTML = '<span>' + w.slug + '</span>';
+      el.onclick = async () => {
+        const p = await fetch('api/workspace/use', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slug: w.slug }) });
+        let out = {}; try { out = await p.json(); } catch (e) {}
+        if (out && out.ok === false) {
+          flash('refused — ' + (out.error || out.why || 'amp declined'));
+          closePicker(); return;
+        }
+        // the poll's district-change block parks the old lane and restores
+        // the new one; clearing here would delete the memory first
+        flash('district · ' + w.slug); closePicker();
+      };
+      picker.appendChild(el);
+    }
+  } catch (e) {
+    if (token === pickerToken) picker.innerHTML = '<div class="pkh">unreachable</div>';
+  }
+}
+
+document.querySelectorAll('.pick').forEach(el => {
+  el.addEventListener('click', () => openPicker(el.dataset.open));
+});
+addEventListener('mousedown', ev => {
+  if (pickerMode && !document.getElementById('where').contains(ev.target)) closePicker();
+});
+
+document.querySelectorAll('.st').forEach(b => {
+  b.addEventListener('click', () => {
+    const a = b.dataset.a;
+    if (a === 'lane+') cycleLane(+1);
+    if (a === 'lane-') cycleLane(-1);
+    if (a === 'ws+') cycleWorkspace(+1);
+    if (a === 'ws-') cycleWorkspace(-1);
+  });
+});
+
+const dashCanvas = document.getElementById('dashcv');
+dashCanvas.addEventListener('click', ev => {
+  const r = dashCanvas.getBoundingClientRect();
+  const px = (ev.clientX - r.left) * (dashCanvas.width / r.width);
+  const py = (ev.clientY - r.top) * (dashCanvas.height / r.height);
+  const hit = hitTest(px, py, dashCanvas.width, dashCanvas.height, {
+    look: cockpit.look, gauges: gaugesFor(cockpit.lane),
+    screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
+  });
+  if (!hit) return;
+  if (hit.kind === 'tube') {
+    cockpit.tube = (cockpit.tube === hit.name) ? null : hit.name; queueSave();
+  } else if (hit.kind === 'row') {
+    cockpit.sel = hit.index;
+    fireSelected();
+  } else if (hit.kind === 'lookToggle') {
+    cockpit.lookTarget = cockpit.lookTarget > 0.5 ? 0 : 1;
+  }
+});
+dashCanvas.addEventListener('mousemove', ev => {
+  const r = dashCanvas.getBoundingClientRect();
+  const px = (ev.clientX - r.left) * (dashCanvas.width / r.width);
+  const py = (ev.clientY - r.top) * (dashCanvas.height / r.height);
+  const hit = hitTest(px, py, dashCanvas.width, dashCanvas.height, {
+    look: cockpit.look, gauges: gaugesFor(cockpit.lane),
+    screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
+  });
+  dashCanvas.style.cursor = hit ? 'pointer' : 'default';
+});
+
+// Keyboard still works, but only with focus -- so take it, and take it back
+// whenever the pointer returns to the world.
+window.focus();
+addEventListener('mousedown', ev => {
+  if (ev.target && ev.target.id !== 'tv') window.focus();
+});
+
+// --- instruments -----------------------------------------------------------
+const RUNG_LABEL = { 0:'unrecorded', 40:'spec', 90:'in_tree',
+                     150:'live_local', 220:'live_deployed', 300:'external' };
+
+function paintHud(w) {
+  const car = w.car || {}, d = w.dial || {};
+  document.getElementById('ws').textContent = car.workspace || '—';
+  document.getElementById('lane').textContent =
+    cockpit.lane || car.lane || '—';
+  document.getElementById('phase').textContent =
+    (car.phase || '—') + (w.console ? '' : ' · console down');
+  document.getElementById('spd').textContent =
+    (car.speed_u || 0).toFixed(1) + ' u/s · backlog ' + (w.backlog || 0);
+  document.getElementById('alt').textContent =
+    'ALT ' + (car.altitude || 0) + ' · ' + (d.rung || RUNG_LABEL[car.altitude] || 'unrecorded');
+
+}
+
+</script>

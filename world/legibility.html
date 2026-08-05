@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RAVIO sign legibility — encoder test bench</title>
+<style>
+  html,body { margin:0; background:#05060c; }
+  #out { display:block; }
+  /* No animation, no gradient, no noise anywhere on this page: the point is to
+     measure what the ENCODER does to the sign, not to give it extra work. */
+</style>
+<canvas id="out" width="1920" height="1080"></canvas>
+<script type="module">
+import { paintSign, SIGN_W, SIGN_H } from './sign.js';
+
+// Render the REAL sign (from sign.js) at the apparent widths a billboard
+// actually occupies as it approaches, then let ffmpeg encode this frame and
+// compare regions. Spec §6.3 requires iterating type design against DECODED
+// frames rather than against the canvas, so the widths and their screen
+// rectangles are published to the page for the harness to crop by.
+const ROW = {
+  kind: 'ruling',
+  headline: 'graphonomous · contradictions gate held 3',
+  rung: 'live_local',
+};
+const M = 48211;
+
+// Apparent widths in device pixels, near -> far. 640 is a sign a few metres
+// ahead; 80 is one near the fog line.
+const WIDTHS = [640, 420, 280, 180, 120, 80];
+
+const out = document.getElementById('out');
+const g = out.getContext('2d');
+g.fillStyle = '#05060c';
+g.fillRect(0, 0, 1920, 1080);
+
+// paint the sign once at native resolution, then downscale -- exactly what the
+// GPU does with the texture, so the test measures the same pixels the stream
+// carries.
+const src = document.createElement('canvas');
+src.width = SIGN_W; src.height = SIGN_H;
+paintSign(src.getContext('2d'), M, ROW);
+
+g.imageSmoothingEnabled = true;
+g.imageSmoothingQuality = 'high';
+
+const rects = [];
+let x = 40, y = 60, rowH = 0;
+for (const w of WIDTHS) {
+  const h = Math.round(w * SIGN_H / SIGN_W);
+  if (x + w + 40 > 1920) { x = 40; y += rowH + 60; rowH = 0; }
+  g.drawImage(src, x, y, w, h);
+  rects.push({ w, rect: [x, y, w, h] });
+  // label OUTSIDE the measured rect so it cannot contaminate the crop
+  g.fillStyle = '#ffb84d';
+  g.font = '700 20px Arial';
+  g.textAlign = 'left';
+  g.fillText(w + 'px', x, y + h + 26);
+  rowH = Math.max(rowH, h + 40);
+  x += w + 50;
+}
+
+// Published for the harness. Written to the title so a headless screenshot run
+// can also scrape it without a CDP round trip.
+window.RECTS = rects;
+document.title = 'RECTS:' + JSON.stringify(rects);
+</script>
