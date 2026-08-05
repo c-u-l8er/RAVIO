@@ -1033,6 +1033,74 @@ def make_handler(bridge):
                 return self._send(200, json.dumps(
                     {"ok": True, "n": bridge.soak.append(sample)}),
                     "application/json")
+            # The ear. Raw recorded audio in, text out, and NOTHING is done
+            # with that text here -- it is handed back to the cockpit, which
+            # shows it to the operator for confirmation before anything is
+            # sent. A transcription is a guess, and a guess must not become an
+            # instruction without a human reading it first.
+            if self.path.split("?")[0] == "/listen":
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0:
+                    return self._send(400, json.dumps(
+                        {"ok": False, "error": "no audio"}), "application/json")
+                if n > 32 * 1024 * 1024:
+                    return self._send(413, json.dumps(
+                        {"ok": False, "error": "too much audio"}), "application/json")
+                out, why = narrator.voicebox_listen(
+                    self.rfile.read(n),
+                    self.headers.get("Content-Type") or "application/octet-stream")
+                if out is None:
+                    # No ear is not an error condition for the stream, same as
+                    # no voice. The cockpit keeps its keyboard.
+                    return self._send(503, json.dumps(
+                        {"ok": False, "why": why}), "application/json")
+                return self._send(200, json.dumps(
+                    {"ok": True, **out}), "application/json")
+
+            # The operator's own words, to the orchestrator. A named route
+            # rather than a bare /api/ proxy hop, because this is a WRITE with
+            # a consequence -- amp's do_chat_send with no lane starts the
+            # orchestrator -- and a write with a consequence should be legible
+            # in this file rather than inferred from a URL prefix.
+            if self.path.split("?")[0] == "/say":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, json.dumps(
+                        {"ok": False, "error": "bad body"}), "application/json")
+                text = (body.get("text") or "").strip()
+                if not text:
+                    return self._send(400, json.dumps(
+                        {"ok": False, "error": "nothing to say"}), "application/json")
+                base = bridge.amp._probe()
+                if not base:
+                    return self._send(503, json.dumps(
+                        {"ok": False, "error": "no console"}), "application/json")
+                send = {"text": text}
+                if body.get("lane"):
+                    send["lane"] = body["lane"]
+                try:
+                    req = urllib.request.Request(
+                        base + "/api/chat", method="POST",
+                        data=json.dumps(send).encode(),
+                        headers={"X-Amp-Token": bridge.amp.token or "",
+                                 "Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=30) as fh:
+                        out = json.loads(fh.read().decode("utf-8"))
+                    ok = bool(out.get("ok"))
+                except Exception as exc:
+                    out, ok = {"error": repr(exc)}, False
+                # Speaking to the orchestrator is an act, so it comes back down
+                # the road as a sign, exactly like firing a control does.
+                bridge.journal.append(
+                    "act", "you · %s" % clip(text, 60),
+                    lane=body.get("lane") or bridge.world.current_lane,
+                    detail={"said": text[:400], "ok": ok, "response": out},
+                    weight=6)
+                return self._send(200 if ok else 502, json.dumps(
+                    {"ok": ok, **out}), "application/json")
+
             if self.path.startswith("/api/"):
                 n = int(self.headers.get("Content-Length") or 0)
                 return self._proxy(self.path, self.rfile.read(n), "POST")

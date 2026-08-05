@@ -63,6 +63,29 @@ def voicebox_speak(text, profile=None, timeout=VOICEBOX_TIMEOUT):
         return None, repr(exc)
 
 
+def voicebox_listen(raw, content_type="application/octet-stream", timeout=120.0):
+    """Transcribe recorded audio. Returns (dict, None) or (None, why).
+
+    `POST /listen` is not part of jamiepine/voicebox's surface -- it is an
+    addition made by `tools/voicebox_server.py`, which implements the rest of
+    that contract. A real Voicebox install will 404 here, and the cockpit is
+    written to treat that as "no ear", not as an error: the mic button
+    disappears and typing still works.
+
+    The timeout is long because the first call downloads a model. Nothing here
+    holds a lock; a slow transcription must not stall the road.
+    """
+    req = urllib.request.Request(
+        VOICEBOX_URL + "/listen", method="POST", data=raw,
+        headers={"Content-Type": content_type,
+                 "X-Voicebox-Client-Id": "ravio"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as fh:
+            return json.loads(fh.read().decode("utf-8")), None
+    except Exception as exc:
+        return None, repr(exc)
+
+
 def voicebox_profiles(timeout=4.0):
     """Voice profiles, or None when Voicebox is not reachable."""
     try:

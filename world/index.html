@@ -102,6 +102,81 @@
           background:rgba(4,6,14,.82); padding:7px 16px; border-radius:7px;
           border:1px solid rgba(242,193,78,.45); }
   #msg:empty { display:none; }
+
+  /* ---- the reading phase -------------------------------------------------
+     Click a sign or the road and the world stops and stands up. Everything
+     here is the OPPOSITE of the road's type rules: the road is 84px Arial
+     Black on a flat plate because it has to survive an encoder at 90 px wide
+     and 60 mph. This is a page you have stopped to read, so it can be a
+     normal reading face at a normal size with normal line height.
+
+     The panel does not replace the scene, it sits over it dimmed -- you are
+     still on the road, you have just pulled over. */
+  #read { position:fixed; inset:0; z-index:12; display:none;
+          background:linear-gradient(180deg, rgba(3,4,10,.72), rgba(3,4,10,.94));
+          backdrop-filter:blur(2.5px);
+          font-family:Inter,Helvetica,Arial,sans-serif; }
+  #read.on { display:flex; }
+  #readbox { margin:auto; width:min(980px,92vw); max-height:88vh;
+             display:flex; flex-direction:column; gap:0;
+             background:#070b16; border:1px solid rgba(45,226,230,.34);
+             border-radius:14px; overflow:hidden;
+             box-shadow:0 30px 90px rgba(0,0,0,.7);
+             /* stands UP: the panel rises and un-tilts as it arrives, which is
+                the whole visual argument for calling this a phase change */
+             transform:translateY(26px) rotateX(9deg); opacity:0;
+             transform-origin:50% 100%;
+             transition:transform .34s cubic-bezier(.2,.9,.25,1), opacity .28s; }
+  #read.on #readbox { transform:none; opacity:1; }
+
+  #readhd { display:flex; align-items:baseline; gap:14px; padding:15px 20px 13px;
+            border-bottom:1px solid rgba(45,226,230,.2); background:#050813; }
+  #readhd .m  { font:800 26px "Arial Black",Arial; color:#2DE2E6;
+                letter-spacing:.5px; }
+  #readhd .k  { font:700 11px Arial; letter-spacing:1.6px; text-transform:uppercase;
+                color:#F2C14E; }
+  #readhd .at { margin-left:auto; font:400 12px Arial; color:#7f8aa6; }
+  #readx { cursor:pointer; font:700 15px Arial; color:#7f8aa6; padding:0 4px; }
+  #readx:hover { color:#FF5DA2; }
+
+  #readbody { padding:18px 20px; overflow:auto; }
+  #readbody h2 { margin:0 0 12px; font:700 21px/1.35 Inter,Helvetica,Arial;
+                 color:#f3ead4; letter-spacing:0; }
+  #readbody dl { margin:0; display:grid; grid-template-columns:auto 1fr;
+                 gap:6px 16px; font:400 14px/1.6 ui-monospace,Menlo,monospace; }
+  #readbody dt { color:#7f8aa6; }
+  #readbody dd { margin:0; color:#cfd6ea; word-break:break-all; }
+
+  #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
+              max-height:31vh; overflow:auto; padding:12px 20px; }
+  #readchat .cm { font:400 14px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
+                  margin:0 0 10px; padding-left:11px;
+                  border-left:2px solid rgba(127,138,166,.4); }
+  #readchat .cm.you  { border-left-color:#2DE2E6; color:#f3ead4; }
+  #readchat .cm.amp  { border-left-color:#F2C14E; }
+  #readchat .cm b { font:700 10px Arial; letter-spacing:1.4px; color:#7f8aa6;
+                    display:block; text-transform:uppercase; margin-bottom:2px; }
+
+  #readsay { display:flex; gap:9px; padding:13px 20px 16px; align-items:flex-end;
+             border-top:1px solid rgba(45,226,230,.2); background:#050813; }
+  #saybox { flex:1; resize:none; min-height:44px; max-height:150px;
+            background:#0b1020; color:#f3ead4; border-radius:9px;
+            border:1px solid rgba(127,138,166,.36); padding:11px 13px;
+            font:400 15px/1.45 Inter,Helvetica,Arial; user-select:text; }
+  #saybox:focus { outline:none; border-color:#2DE2E6; }
+  #readsay button { cursor:pointer; border-radius:9px; padding:11px 15px;
+                    font:700 12px Arial; letter-spacing:1.1px;
+                    border:1px solid rgba(45,226,230,.4);
+                    background:#0d1526; color:#2DE2E6; }
+  #readsay button:hover { background:#132038; }
+  #readsay button:disabled { opacity:.4; cursor:default; }
+  #mic.rec { border-color:#FF5DA2; color:#FF5DA2;
+             animation:pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 50% { background:rgba(255,93,162,.18); } }
+  #readnote { padding:0 20px 14px; font:400 12px/1.5 Arial; color:#7f8aa6;
+              background:#050813; }
+  #readnote:empty { display:none; }
+  #readnote .heard { color:#2DE2E6; }
 </style>
 
 <canvas id="gl"></canvas>
@@ -137,6 +212,26 @@
 
   <div id="err"></div>
   <div id="msg"></div>
+
+</div>
+
+<div id="read">
+  <div id="readbox">
+    <div id="readhd">
+      <span class="m" id="readm">—</span>
+      <span class="k" id="readk"></span>
+      <span class="at" id="readat"></span>
+      <span id="readx" title="back to the road (Esc)">✕</span>
+    </div>
+    <div id="readbody"></div>
+    <div id="readchat"></div>
+    <div id="readsay">
+      <textarea id="saybox" rows="1" placeholder="reply to the orchestrator…"></textarea>
+      <button id="mic" title="hold a thought; click to start and stop">MIC</button>
+      <button id="send">SEND</button>
+    </div>
+    <div id="readnote"></div>
+  </div>
 </div>
 
 <script type="module">
@@ -326,10 +421,15 @@ function makeRibbon(color, x0, x1, yLift, opacity) {
   const idx = [];
   for (let s = 0; s < RIB_SEG; s++) { const a = s * 2; idx.push(a, a+1, a+3, a, a+3, a+2); }
   g.setIndex(idx);
-  scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({
+  // Keep the MESH, not just its geometry. It used to be constructed inline
+  // and dropped on the floor -- the record held `g` alone, which is enough to
+  // rewrite the conveyor every frame and not enough to raycast, so clicking
+  // the road handed three.js a plain object and threw inside intersectObject.
+  const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
     color, transparent: opacity < 1, opacity,
-    side: THREE.DoubleSide, fog: true, depthWrite: opacity >= 1 })));
-  ribbons.push({ g, x0, x1, yLift });
+    side: THREE.DoubleSide, fog: true, depthWrite: opacity >= 1 }));
+  scene.add(mesh);
+  ribbons.push({ mesh, g, x0, x1, yLift });
 }
 const Z0 = 60, Z1 = -(L + 600);
 function updateRibbons() {
@@ -552,6 +652,24 @@ function rowCount() {
   return (cockpit.screens || []).length + (cockpit.actions || []).length;
 }
 let scrubV = 0;
+// The wheel feeds the SAME velocity the held keys do, as an impulse rather
+// than a position jump. A notch is a push on the odometer and the existing
+// damping carries it to a stop, so scrolling glides exactly the way holding
+// PageUp glides -- which is the lesson already recorded above: with scrubbing,
+// the value was never the problem, the derivative was.
+let scrubWheel = 0;
+addEventListener('wheel', ev => {
+  if (reading !== null) return;          // the reading pane scrolls itself
+  ev.preventDefault();
+  // Wheel up is PageUp: forward, toward the head. The two controls must never
+  // disagree about which way "back" is.
+  // Calibrated against the road, not against feel: one notch should be about
+  // one milepost, because one milepost is one sign and "scroll to the next
+  // sign" is the thing a hand is actually trying to do. Measured 0.6 at 3.2.
+  const mag = Math.min(9, 5.5 + Math.abs(ev.deltaY) / 120);
+  scrubWheel += (ev.deltaY < 0 ? 1 : -1) * mag;
+}, { passive: false });
+
 function flyScrub(dt) {
   const accel = 9, damp = 3.4;
   let want = 0;
@@ -560,6 +678,7 @@ function flyScrub(dt) {
   if (keys.has('end')) want += 3;
   if (keys.has('home')) want -= 3;
   scrubV += want * accel * dt;
+  scrubV += scrubWheel; scrubWheel = 0;
   scrubV -= scrubV * damp * dt;
   if (Math.abs(scrubV) < 0.01) { scrubV = 0; return 0; }
   const oldest = journal.size ? Math.min(...journal.keys()) : 1;
@@ -605,6 +724,13 @@ async function fireSelected() {
 }
 const keys = new Set();
 addEventListener('keydown', e => {
+  const kk = e.key.toLowerCase();
+  // While reading, the keyboard belongs to the pane. Without this, arrow keys
+  // meant for the text fly the ship and `1`-`7` swap gauges you cannot see.
+  if (reading !== null) {
+    if (kk === 'escape') closeReading();
+    return;
+  }
   keys.add(e.key.toLowerCase());
   const k = e.key.toLowerCase();
   if (k === 'c') { ship.x = 0; ship.y = 0; ship.vx = 0; ship.vy = 0; }
@@ -744,15 +870,22 @@ function frame(now) {
   // rendering a future nobody has written, which invariant 3 forbids. When the
   // ship catches up it paces the arrival of new mileposts -- which is exactly
   // what "the speed is the backlog" means, now visible as motion.
+  // Reading is a phase, not an overlay: the ship holds station and the eye
+  // levels off. A pane of text over a road still moving underneath is the
+  // worst of both -- unreadable AND not flown. readPitch eases so the stop is
+  // a deceleration you can see, not a freeze frame.
+  readPitch += ((reading !== null ? 1 : 0) - readPitch) * Math.min(1, dt * 3.5);
+  const fly = 1 - readPitch;
+
   const scrubbed = flyScrub(dt);
   drive += scrubbed * S;
   const headroom = Math.max(0, baseM - shipM);
-  const wantM = speed * dt / S;
+  const wantM = speed * dt / S * fly;
   const stepM = Math.min(wantM, Math.max(headroom - 0.5, 0));
   shipM += stepM;
   // The corridor scrolls with the ship, but keeps a slow crawl when caught up
   // so the scene breathes instead of freezing on a held frame.
-  drive += Math.max(stepM * S, speed * dt * 0.12);
+  drive += Math.max(stepM * S, speed * dt * 0.12 * fly);
   altitude += (altitudeTarget - altitude) * Math.min(1, dt * 0.5);
   flyShip(dt);
 
@@ -799,8 +932,10 @@ function frame(now) {
                 -L*0.30 + cockpit.look * L*0.22);
   camera.rotation.z = ship.roll;            // lookAt clears roll; reapply
 
-  // looking down tilts the eye toward the console
-  cockpit.look += (cockpit.lookTarget - cockpit.look) * Math.min(1, dt * 4);
+  // looking down tilts the eye toward the console; reading overrides it and
+  // brings the eye level, because you have stopped to look at something ahead
+  cockpit.look += ((reading !== null ? 0 : cockpit.lookTarget) - cockpit.look)
+                  * Math.min(1, dt * 4);
 
   renderer.render(scene, camera);
 
@@ -893,6 +1028,258 @@ window.__ravio = () => ({
           triangles: renderer.info.render.triangles },
   signs: boards.map(b => b.m),
 });
+
+// --- the reading phase ------------------------------------------------------
+// The road is built to be read at speed, from a distance, through an encoder,
+// which is why a sign carries a headline and almost nothing else. Everything
+// under that headline -- the path, the digest, the assessment prose -- has
+// nowhere to go at 84px on a passing plate.
+//
+// So: click it and the world stops and stands up. The ship holds station, the
+// eye levels off, and the same milepost is re-rendered as a page. Nothing new
+// is fetched to do it; the row was already in `journal`, unread.
+//
+// It is a PHASE, not a menu. Flight stops while you are in here, because a
+// reading pane over a moving road is the worst of both -- you cannot read it
+// and you are not flying it.
+const readEl = document.getElementById('read');
+let reading = null;            // the milepost being read, or null
+let readPitch = 0;             // 0 flying, 1 upright; eased, never snapped
+
+function readTitle(row, m) {
+  if (!row) return 'Milepost ' + m + ' — nothing recorded here';
+  return row.headline || (row.kind + ' · ' + m);
+}
+
+function openReading(m) {
+  reading = m;
+  const row = journal.get(m) || null;
+  document.getElementById('readm').textContent = '№ ' + m;
+  document.getElementById('readk').textContent =
+    (row && row.kind) || 'quiet';
+  document.getElementById('readat').textContent =
+    row && row.at ? new Date(row.at).toLocaleString() : 'no timestamp';
+
+  const body = document.getElementById('readbody');
+  body.innerHTML = '';
+  const h = document.createElement('h2');
+  h.textContent = readTitle(row, m);
+  body.appendChild(h);
+
+  // Every field the row actually has, and no field it does not. A reading
+  // pane that prints `evidence: —` for a row with no evidence is inventing a
+  // measurement to fill a layout, which is invariant 6 in a different costume.
+  const dl = document.createElement('dl');
+  const put = (k, v) => {
+    if (v === null || v === undefined || v === '') return;
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = String(v);
+    dl.appendChild(dt); dl.appendChild(dd);
+  };
+  if (row) {
+    put('lane', row.lane);
+    put('district', row.workspace);
+    put('rung', row.rung);
+    put('evidence', row.evidence);
+    put('weight', row.weight);
+    put('amp seq', row.amp_seq);
+    const d = row.detail;
+    if (d && typeof d === 'object') for (const k of Object.keys(d)) put(k, d[k]);
+    else put('detail', d);
+  } else {
+    // Quiet is a real answer, not a missing one -- §8. Say which one it is.
+    put('why', 'the harness recorded nothing at this milepost');
+    const lane = cockpit.lane || (world && world.car && world.car.lane);
+    const dir = ((world && world.directions) || {})[lane];
+    if (dir) for (const k of Object.keys(dir)) put(k, dir[k]);
+  }
+  body.appendChild(dl);
+
+  readEl.classList.add('on');
+  loadReadChat();
+  // Focus the field, but only after the transition -- focusing mid-animation
+  // makes the browser scroll the panel to where it is going to be, not where
+  // it is, and the whole thing jumps.
+  setTimeout(() => document.getElementById('saybox').focus(), 360);
+}
+
+function closeReading() {
+  reading = null;
+  readEl.classList.remove('on');
+  document.getElementById('saybox').blur();
+}
+
+// ---- the orchestrator thread
+let seenChat = new Set(), chatPrimed = false;
+
+async function loadReadChat() {
+  const box = document.getElementById('readchat');
+  try {
+    const d = await (await fetch('api/chat?brief=1', { cache: 'no-store' })).json();
+    const msgs = (d.messages || []).filter(m => m && m.text).slice(-14);
+    box.innerHTML = '';
+    for (const m of msgs) {
+      const el = document.createElement('div');
+      el.className = 'cm ' + (m.kind === 'you' ? 'you'
+        : (m.kind === 'amp' || m.kind === 'harness') ? 'amp' : '');
+      const b = document.createElement('b');
+      b.textContent = (m.kind || 'note') + (m.lane ? ' · ' + m.lane : '');
+      el.appendChild(b);
+      el.appendChild(document.createTextNode(m.text));
+      box.appendChild(el);
+    }
+    box.scrollTop = box.scrollHeight;
+    return msgs;
+  } catch (e) {
+    box.innerHTML = '<div class="cm">the console is not answering</div>';
+    return [];
+  }
+}
+
+function note(html) { document.getElementById('readnote').innerHTML = html; }
+
+// After you send, the orchestrator thinks for a while and then a new line
+// appears in the thread. Watch for it and SPEAK it -- that is the whole point
+// of the loop being a conversation rather than a form submission.
+async function awaitReply(deadlineMs) {
+  const until = performance.now() + deadlineMs;
+  while (performance.now() < until && reading !== null) {
+    await new Promise(r => setTimeout(r, 3000));
+    const msgs = await loadReadChat();
+    for (const m of msgs) {
+      const id = String(m.id);
+      if (seenChat.has(id)) continue;
+      seenChat.add(id);
+      if (!chatPrimed) continue;
+      if (m.kind === 'amp' || m.kind === 'harness') {
+        note('<span class="heard">the orchestrator answered.</span>');
+        speak(m.text);
+        return true;
+      }
+    }
+    chatPrimed = true;
+  }
+  return false;
+}
+
+async function sendSaid(text) {
+  const send = document.getElementById('send');
+  send.disabled = true;
+  note('sending…');
+  try {
+    const r = await fetch('say', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }) });
+    const d = await r.json();
+    if (!d.ok) { note('refused: ' + (d.error || r.status)); return; }
+    document.getElementById('saybox').value = '';
+    // Prime the seen-set from what is already there, so the FIRST poll does
+    // not mistake the existing backlog for a fresh answer and read the whole
+    // thread aloud.
+    (await loadReadChat()).forEach(m => seenChat.add(String(m.id)));
+    chatPrimed = true;
+    note(d.orchestrating ? 'the orchestrator is working…'
+                         : 'sent · it went straight to the board');
+    if (d.orchestrating) awaitReply(240000);
+  } catch (e) {
+    note('could not reach the bridge: ' + e.message);
+  } finally { send.disabled = false; }
+}
+
+// ---- the mic
+// Record -> transcribe -> SAY IT BACK -> wait. The read-back is not decoration:
+// whisper-base mishears, and a transcription that becomes an instruction
+// without a human hearing what it became is a way to dispatch work nobody
+// asked for. So it is shown in the field and spoken, and the send is still a
+// separate deliberate click.
+let rec = null, recChunks = [], micStream = null;
+
+async function toggleMic() {
+  const btn = document.getElementById('mic');
+  if (rec && rec.state === 'recording') { rec.stop(); return; }
+  try {
+    micStream = micStream || await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    note('no microphone: ' + e.message); return;
+  }
+  recChunks = [];
+  rec = new MediaRecorder(micStream);
+  rec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+  rec.onstop = async () => {
+    btn.classList.remove('rec'); btn.textContent = 'MIC';
+    const blob = new Blob(recChunks, { type: rec.mimeType || 'audio/webm' });
+    if (blob.size < 1200) { note('that was too short to hear'); return; }
+    note('transcribing…');
+    try {
+      const r = await fetch('listen', {
+        method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
+      const d = await r.json();
+      if (!d.ok || !d.text) {
+        note('heard nothing' + (d.why ? ' — ' + d.why : (d.error ? ' — ' + d.error : '')));
+        return;
+      }
+      const box = document.getElementById('saybox');
+      box.value = (box.value ? box.value.trim() + ' ' : '') + d.text;
+      note('heard: <span class="heard">' + d.text.replace(/[<>&]/g, '')
+           + '</span> — check it, then SEND');
+      speak(d.text);                    // repeat it back, out loud
+    } catch (e) { note('the ear is not answering: ' + e.message); }
+  };
+  rec.start();
+  btn.classList.add('rec'); btn.textContent = 'STOP';
+  note('listening… click STOP when you are done');
+}
+
+document.getElementById('readx').onclick = closeReading;
+document.getElementById('send').onclick = () => {
+  const t = document.getElementById('saybox').value.trim();
+  if (t) sendSaid(t);
+};
+document.getElementById('mic').onclick = toggleMic;
+readEl.addEventListener('click', e => { if (e.target === readEl) closeReading(); });
+document.getElementById('saybox').addEventListener('keydown', e => {
+  // Enter sends, shift+Enter is a newline. Stop every key here from reaching
+  // the flight controls -- typing "space" should not fire a thruster.
+  e.stopPropagation();
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    const t = e.target.value.trim();
+    if (t) sendSaid(t);
+  }
+});
+
+// ---- picking a milepost out of the scene
+// Raycast against the sign panels first, then the road. A sign hit reads THAT
+// sign, which is what you clicked; a road hit reads the milepost you are
+// standing on, because the tarmac does not belong to any one of them.
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+function pickAt(clientX, clientY) {
+  ndc.x = (clientX / lastW) * 2 - 1;
+  ndc.y = -(clientY / lastH) * 2 + 1;
+  ray.setFromCamera(ndc, camera);
+  const panels = boards.map(b => b.grp.children[1]).filter(Boolean);
+  const hitSign = ray.intersectObjects(panels, false)[0];
+  if (hitSign) {
+    const b = boards.find(x => x.grp.children[1] === hitSign.object);
+    if (b && b.m !== null) return b.m;
+  }
+  // The ribbon is a conveyor: its positions are rewritten in place every
+  // frame, so three.js's CACHED bounding sphere describes where the road was
+  // when it was first drawn. Raycasting against that stale volume misses the
+  // road entirely once it has scrolled. Dropping the sphere forces a recompute
+  // -- three meshes of 194 vertices, only on a click or a pointer move.
+  for (const r of ribbons) r.g.boundingSphere = null;
+  if (ray.intersectObjects(ribbons.map(r => r.mesh), false).length)
+    return Math.round(shipM);
+  return null;
+}
+
+// NOTE the element this is NOT attached to. #dashcv is `inset:0` with
+// pointer-events:auto at z-index 6, so it covers the whole viewport and #gl
+// never receives a click at all. The scene pick therefore lives in the dash's
+// own handler, as the fall-through when nothing on the dashboard was hit.
 
 // --- narration -------------------------------------------------------------
 let voices = [];
@@ -1109,7 +1496,14 @@ dashCanvas.addEventListener('click', ev => {
     look: cockpit.look, gauges: gaugesFor(cockpit.lane),
     screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
   });
-  if (!hit) return;
+  if (!hit) {
+    // Nothing on the dashboard: the click was meant for the world behind it.
+    if (reading === null) {
+      const m = pickAt(ev.clientX, ev.clientY);
+      if (m !== null) openReading(m);
+    }
+    return;
+  }
   if (hit.kind === 'tube') {
     cockpit.tube = (cockpit.tube === hit.name) ? null : hit.name; queueSave();
   } else if (hit.kind === 'row') {
@@ -1119,6 +1513,19 @@ dashCanvas.addEventListener('click', ev => {
     cockpit.lookTarget = cockpit.lookTarget > 0.5 ? 0 : 1;
   }
 });
+// The same debug surface as __ravio(): ask the world what is under a point,
+// rather than inferring it from a screenshot that cannot be taken headless.
+window.__pick = (x, y) => ({
+  scene: pickAt(x, y),
+  dash: hitTest(x * (dashCanvas.width / innerWidth),
+                y * (dashCanvas.height / innerHeight),
+                dashCanvas.width, dashCanvas.height,
+                { look: cockpit.look, gauges: gaugesFor(cockpit.lane),
+                  screens: cockpit.screens, actions: cockpit.actions,
+                  tv: cockpit.tv }),
+  boards: boards.filter(b => b.m !== null).length,
+});
+
 dashCanvas.addEventListener('mousemove', ev => {
   const r = dashCanvas.getBoundingClientRect();
   const px = (ev.clientX - r.left) * (dashCanvas.width / r.width);
@@ -1127,7 +1534,12 @@ dashCanvas.addEventListener('mousemove', ev => {
     look: cockpit.look, gauges: gaugesFor(cockpit.lane),
     screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
   });
-  dashCanvas.style.cursor = hit ? 'pointer' : 'default';
+  // A clickable road with a default cursor is a feature nobody finds. The
+  // raycast is 18 panels and 3 ribbons, which is cheaper than the hitTest
+  // above it, so it can run on every move.
+  dashCanvas.style.cursor = hit ? 'pointer'
+    : (reading === null && pickAt(ev.clientX, ev.clientY) !== null)
+      ? 'zoom-in' : 'default';
 });
 
 // Keyboard still works, but only with focus -- so take it, and take it back
