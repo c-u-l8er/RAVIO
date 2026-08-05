@@ -1109,27 +1109,47 @@ function closeReading() {
   document.getElementById('saybox').blur();
 }
 
-// ---- the orchestrator thread
-let seenChat = new Set(), chatPrimed = false;
+// ---- the BRIEFING, not the board
+// `/api/chat` returns everything the board did -- every dispatch, ruling,
+// note and question, sorted by time. That is a feed, and reading a feed is
+// not a conversation. `brief` is the conversation: the briefer has already
+// read that feed and says what it means, and `do_brief_send` is explicitly
+// the route where "nothing reaches the board, no lane hears it, and no work
+// starts". That is the right thing to be talking to from a cockpit.
+let seenTurns = new Set(), briefPrimed = false;
 
 async function loadReadChat() {
   const box = document.getElementById('readchat');
   try {
     const d = await (await fetch('api/chat?brief=1', { cache: 'no-store' })).json();
-    const msgs = (d.messages || []).filter(m => m && m.text).slice(-14);
+    const b = d.brief || {};
+    const turns = (b.turns || []).filter(t => t && t.text).slice(-12);
     box.innerHTML = '';
-    for (const m of msgs) {
+    for (const t of turns) {
       const el = document.createElement('div');
-      el.className = 'cm ' + (m.kind === 'you' ? 'you'
-        : (m.kind === 'amp' || m.kind === 'harness') ? 'amp' : '');
-      const b = document.createElement('b');
-      b.textContent = (m.kind || 'note') + (m.lane ? ' · ' + m.lane : '');
-      el.appendChild(b);
-      el.appendChild(document.createTextNode(m.text));
+      el.className = 'cm ' + (t.role === 'you' ? 'you' : 'amp');
+      const h = document.createElement('b');
+      const when = t.at ? new Date(t.at).toLocaleString() : '';
+      h.textContent = (t.role === 'you' ? 'you' : 'the briefer')
+        + (t.model ? ' · ' + t.model : '') + (when ? ' · ' + when : '');
+      el.appendChild(h);
+      el.appendChild(document.createTextNode(t.text));
+      box.appendChild(el);
+    }
+    if (b.working) {
+      const el = document.createElement('div');
+      el.className = 'cm amp';
+      el.textContent = 'the briefer is reading the board…';
+      box.appendChild(el);
+    }
+    if (b.error) {
+      const el = document.createElement('div');
+      el.className = 'cm';
+      el.textContent = 'the briefer failed: ' + b.error;
       box.appendChild(el);
     }
     box.scrollTop = box.scrollHeight;
-    return msgs;
+    return turns;
   } catch (e) {
     box.innerHTML = '<div class="cm">the console is not answering</div>';
     return [];
@@ -1138,26 +1158,28 @@ async function loadReadChat() {
 
 function note(html) { document.getElementById('readnote').innerHTML = html; }
 
-// After you send, the orchestrator thinks for a while and then a new line
-// appears in the thread. Watch for it and SPEAK it -- that is the whole point
-// of the loop being a conversation rather than a form submission.
+// A brief turn has no id, so it is keyed by role+at -- which is unique
+// because a turn is committed with its own timestamp.
+const turnKey = t => (t.role || '') + '|' + (t.at || '');
+
+// After you send, the briefer reads and answers. Watch for the turn and SPEAK
+// it: that is the whole point of this being a conversation rather than a form.
 async function awaitReply(deadlineMs) {
   const until = performance.now() + deadlineMs;
   while (performance.now() < until && reading !== null) {
     await new Promise(r => setTimeout(r, 3000));
-    const msgs = await loadReadChat();
-    for (const m of msgs) {
-      const id = String(m.id);
-      if (seenChat.has(id)) continue;
-      seenChat.add(id);
-      if (!chatPrimed) continue;
-      if (m.kind === 'amp' || m.kind === 'harness') {
-        note('<span class="heard">the orchestrator answered.</span>');
-        speak(m.text);
+    for (const t of await loadReadChat()) {
+      const k = turnKey(t);
+      if (seenTurns.has(k)) continue;
+      seenTurns.add(k);
+      if (!briefPrimed) continue;
+      if (t.role !== 'you') {
+        note('<span class="heard">the briefer answered.</span>');
+        speak(t.text, { interrupt: true });
         return true;
       }
     }
-    chatPrimed = true;
+    briefPrimed = true;
   }
   return false;
 }
@@ -1167,20 +1189,20 @@ async function sendSaid(text) {
   send.disabled = true;
   note('sending…');
   try {
+    // Prime the seen-set BEFORE sending. Doing it after left a window where
+    // the reply could land between the send and the priming pass, and then be
+    // swallowed as "already seen" -- the one turn we are actually waiting for.
+    (await loadReadChat()).forEach(t => seenTurns.add(turnKey(t)));
+    briefPrimed = true;
     const r = await fetch('say', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }) });
     const d = await r.json();
     if (!d.ok) { note('refused: ' + (d.error || r.status)); return; }
     document.getElementById('saybox').value = '';
-    // Prime the seen-set from what is already there, so the FIRST poll does
-    // not mistake the existing backlog for a fresh answer and read the whole
-    // thread aloud.
-    (await loadReadChat()).forEach(m => seenChat.add(String(m.id)));
-    chatPrimed = true;
-    note(d.orchestrating ? 'the orchestrator is working…'
-                         : 'sent · it went straight to the board');
-    if (d.orchestrating) awaitReply(240000);
+    await loadReadChat();          // your own line, immediately
+    note(d.working ? 'the briefer is reading the board…' : 'said');
+    awaitReply(240000);
   } catch (e) {
     note('could not reach the bridge: ' + e.message);
   } finally { send.disabled = false; }
@@ -1304,39 +1326,171 @@ setInterval(async () => {
   } catch (e) { voiceOn = false; }
 }, 60000);
 
+// ---- ONE VOICE, EVER ------------------------------------------------------
+// Reported from a live run: several voices talking over each other. Two
+// independent causes, and either alone was enough.
+//
+// ACROSS TABS. Every open page ran its own narrate() timer, and
+// `/narration.json` POPS a line rather than peeking -- so three pages meant
+// three DIFFERENT sentences spoken simultaneously, and each page was draining
+// lines the others would now never say. Three live pages were confirmed in the
+// soak log at the moment this was reported, which is also how the sid landed
+// there in the first place.
+//
+// WITHIN A TAB. speak() started an <audio> per call with no queue, so a mic
+// read-back arriving on top of a narration line played both; and the
+// speechSynthesis fallback QUEUES rather than replaces, which could add a
+// third on top of that.
+//
+// So: a lease elects exactly one narrator, and a serial queue guarantees one
+// utterance at a time inside whichever page is talking.
+const bus = ('BroadcastChannel' in self) ? new BroadcastChannel('ravio.voice') : null;
+const peers = new Map();               // sid -> when we last heard from it
+let hushUntil = 0;
+
+function livePeers() {
+  const now = Date.now(), out = [SOAK_SID];
+  for (const [sid, at] of peers) {
+    if (now - at < 6000) out.push(sid); else peers.delete(sid);
+  }
+  return out.sort();
+}
+// Deterministic, and no negotiation to get wrong: the lowest live sid
+// narrates. A page that closes stops announcing and falls out of the set
+// within six seconds, and the next one up takes over on its own.
+function isNarrator() { return livePeers()[0] === SOAK_SID; }
+
+function showCaption(text) {
+  lastSpokenText = text;
+  document.getElementById('saytxt').textContent = text;
+}
+
+if (bus) {
+  bus.onmessage = ev => {
+    const m = ev.data || {};
+    if (!m || m.sid === SOAK_SID) return;
+    if (m.t === 'alive') peers.set(m.sid, Date.now());
+    else if (m.t === 'hush') { hushUntil = Date.now() + (m.ms || 30000); stopSpeaking(); }
+    else if (m.t === 'free') hushUntil = 0;
+    // The caption is the narration (§11) and belongs on every page. Only the
+    // VOICE is exclusive, so the narrator relays its line to the others.
+    else if (m.t === 'line' && m.text) showCaption(m.text);
+  };
+  setInterval(() => bus.postMessage({ t: 'alive', sid: SOAK_SID }), 2000);
+  bus.postMessage({ t: 'alive', sid: SOAK_SID });
+}
+
+window.__voice = () => ({
+  sid: SOAK_SID, peers: livePeers(), narrator: isNarrator(),
+  queue: sayQ.length, saying,
+  hushed: Math.max(0, Math.round((hushUntil - Date.now()) / 1000)),
+});
+window.__say = (text, opts) => speak(text, opts || {});
+
+const sayQ = [];
+let saying = false;
+
+function stopSpeaking() {
+  sayQ.length = 0;
+  try { speechSynthesis.cancel(); } catch (e) { /* no engine, nothing to cancel */ }
+  if (audioEl) { audioEl.onended = null; audioEl.onerror = null; audioEl.pause(); }
+}
+
+// Resolves when the clip has actually FINISHED, which is the whole point --
+// the previous version resolved when playback STARTED, so the next line began
+// immediately on top of it.
+function utter(text) {
+  return new Promise(async resolve => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    // A promise that never settles would wedge the queue permanently, and a
+    // wedged queue is a stream that goes silent and never recovers.
+    const guard = setTimeout(finish, 90000);
+    const end = () => { clearTimeout(guard); finish(); };
+
+    if (voiceOn) {
+      try {
+        const r = await fetch('speak', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }) });
+        if (r.ok) {
+          const blob = await r.blob();
+          if (audioEl) { try { URL.revokeObjectURL(audioEl.src); } catch (e) {} }
+          audioEl = new Audio(URL.createObjectURL(blob));
+          audioEl.onended = end; audioEl.onerror = end;
+          audioEl.play().catch(end);
+          return;
+        }
+        if (r.status === 503) voiceOn = false;      // it went away; stop trying
+      } catch (e) { voiceOn = false; }
+    }
+    if (voices.length) {
+      try { speechSynthesis.cancel(); } catch (e) {}
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 0.98; u.pitch = 0.95;
+      u.onend = end; u.onerror = end;
+      speechSynthesis.speak(u);
+      return;
+    }
+    end();                                   // caption only, and that is fine
+  });
+}
+
+async function pump() {
+  if (saying) return;
+  saying = true;
+  try {
+    while (sayQ.length) {
+      const text = sayQ.shift();
+      if (Date.now() < hushUntil) continue;  // another page has the floor
+      await utter(text);
+    }
+  } finally {
+    saying = false;
+    if (bus) bus.postMessage({ t: 'free', sid: SOAK_SID });
+  }
+}
+
 // Voicebox when it is there, the browser's own voices when it is not, and the
 // caption alone when neither. Each step down is silent and none of them can
 // stall the flight.
-async function speak(text) {
-  if (voiceOn) {
-    try {
-      const r = await fetch('speak', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }) });
-      if (r.ok) {
-        const blob = await r.blob();
-        if (audioEl) { audioEl.pause(); URL.revokeObjectURL(audioEl.src); }
-        audioEl = new Audio(URL.createObjectURL(blob));
-        audioEl.play().catch(() => {});
-        return;
-      }
-      if (r.status === 503) voiceOn = false;      // it went away; stop trying
-    } catch (e) { voiceOn = false; }
+//
+// `ambient` is narration, which only the elected narrator voices. Anything
+// else is the operator being answered -- a mic read-back, a reply from the
+// orchestrator -- and that outranks narration on any page, so it takes the
+// floor and tells the others to stop.
+async function speak(text, { ambient = false, interrupt = false } = {}) {
+  if (!text) return;
+  if (ambient) {
+    if (!isNarrator()) return;
+    if (Date.now() < hushUntil) return;
+    // Narration that has fallen behind is DROPPED, not queued. Reading five
+    // stale lines back to back is worse than silence -- the same judgement §8
+    // already made when it let the queue reach empty.
+    if (sayQ.length >= 1) return;
+  } else {
+    if (bus) bus.postMessage({ t: 'hush', sid: SOAK_SID, ms: 30000 });
+    hushUntil = 0;
+    if (interrupt) stopSpeaking();
   }
-  if (voices.length) {
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 0.98; u.pitch = 0.95; speechSynthesis.speak(u);
-  }
+  sayQ.push(text);
+  pump();
 }
 async function narrate() {
+  // Only the elected narrator may FETCH, not merely may speak. take() POPS a
+  // line off the queue, so a silent page polling this route was still eating
+  // lines the speaking page would then never say -- the caption and the voice
+  // would disagree about what the harness had reported. Muting the extra tabs
+  // without this would have hidden the overlap and kept the data loss.
+  if (!isNarrator()) return;
   try {
     const r = await fetch('narration.json', { cache: 'no-store' });
     if (!r.ok) return;
     const n = await r.json();
     if (n.next && n.next.text && n.next.text !== lastSpokenText) {
-      lastSpokenText = n.next.text;
-      document.getElementById('saytxt').textContent = n.next.text;
-      speak(n.next.text);
+      showCaption(n.next.text);
+      if (bus) bus.postMessage({ t: 'line', sid: SOAK_SID, text: n.next.text });
+      speak(n.next.text, { ambient: true });
     }
     document.getElementById('saylog').textContent =
       (n.spoken || []).slice(1, 3).map(s => s.text).join('   ·   ');

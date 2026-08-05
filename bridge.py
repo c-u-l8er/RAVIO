@@ -1057,11 +1057,17 @@ def make_handler(bridge):
                 return self._send(200, json.dumps(
                     {"ok": True, **out}), "application/json")
 
-            # The operator's own words, to the orchestrator. A named route
-            # rather than a bare /api/ proxy hop, because this is a WRITE with
-            # a consequence -- amp's do_chat_send with no lane starts the
-            # orchestrator -- and a write with a consequence should be legible
-            # in this file rather than inferred from a URL prefix.
+            # The operator's own words, to THE BRIEFER -- not to the board.
+            #
+            # This pointed at /api/chat first, and that was the wrong end of
+            # amp. `do_chat_send` with no lane starts the orchestrator, which
+            # can run git and dispatch to lanes; from a cockpit, a spoken line
+            # that dispatches work is a way to start a worker by mishearing a
+            # sentence. `/api/brief` is the route amp itself describes as the
+            # one where "nothing reaches the board, no lane hears it, and no
+            # work starts" -- the briefer reads and talks, and that is the
+            # whole of what it can do. That is the right correspondent for a
+            # microphone.
             if self.path.split("?")[0] == "/say":
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
@@ -1077,13 +1083,10 @@ def make_handler(bridge):
                 if not base:
                     return self._send(503, json.dumps(
                         {"ok": False, "error": "no console"}), "application/json")
-                send = {"text": text}
-                if body.get("lane"):
-                    send["lane"] = body["lane"]
                 try:
                     req = urllib.request.Request(
-                        base + "/api/chat", method="POST",
-                        data=json.dumps(send).encode(),
+                        base + "/api/brief", method="POST",
+                        data=json.dumps({"text": text}).encode(),
                         headers={"X-Amp-Token": bridge.amp.token or "",
                                  "Content-Type": "application/json"})
                     with urllib.request.urlopen(req, timeout=30) as fh:
@@ -1091,11 +1094,11 @@ def make_handler(bridge):
                     ok = bool(out.get("ok"))
                 except Exception as exc:
                     out, ok = {"error": repr(exc)}, False
-                # Speaking to the orchestrator is an act, so it comes back down
-                # the road as a sign, exactly like firing a control does.
+                # Speaking is an act, so it comes back down the road as a sign,
+                # exactly like firing a control does.
                 bridge.journal.append(
                     "act", "you · %s" % clip(text, 60),
-                    lane=body.get("lane") or bridge.world.current_lane,
+                    lane=bridge.world.current_lane,
                     detail={"said": text[:400], "ok": ok, "response": out},
                     weight=6)
                 return self._send(200 if ok else 502, json.dumps(
