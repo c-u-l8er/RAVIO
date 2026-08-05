@@ -300,7 +300,8 @@
 import * as THREE from './assets/three.module.js';
 import { paintSign as drawSign, paintAd, SIGN_W, SIGN_H } from './sign.js';
 import { makeStars, makePlanets, makeWarp } from './space.js';
-import { drawDash, tvRect, hitTest } from './dash.js';
+import { drawDash, tvRect, hitTest, sourceRect, lerpRect, drawMorph,
+         PANEL as MORPH_PANEL, DESIGN } from './dash.js';
 import { makeCrawl } from './crawl.js';
 
 // ---------------------------------------------------------------------------
@@ -361,18 +362,28 @@ function fatal(msg, detail) {
   document.body.appendChild(el);
 }
 
-let renderer;
+// NO GL IS A DEGRADED WORLD, NOT A DEAD PAGE.
+//
+// The first fix here caught the throw and then rethrew, which stopped the
+// module just as dead -- only with an explanation. But the road is the ONLY
+// part of this page that needs a GPU. The instruments, the ratings, the
+// inspector, the briefing, the reply field and the voice are 2D canvas and
+// DOM, and they are the half you can still act on. Killing them because the
+// scenery cannot draw is the same mistake as letting a missing console stop
+// the road, which §5 already refuses.
+//
+// So: keep the cockpit, drop the scenery, and say which one you are looking at.
+let renderer = null, noGL = false;
 try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setClearColor(0x03040a, 1);
 } catch (e) {
-  fatal('No WebGL context.',
-        'Chrome blocks new contexts from a page that has lost too many, and it '
-        + 'caps how many can be live at once. Close other tabs of this page and '
-        + 'reload; if it persists, restart the browser. The bridge is fine — '
-        + 'this is the renderer, not the data. (' + e.message + ')');
-  throw e;                 // nothing below can run without it; say so loudly
+  noGL = true;
+  canvas.style.display = 'none';
+  setTimeout(() => flash('no GPU — the road is off, the cockpit still works'), 800);
+  console.warn('[ravio] no WebGL:', e.message,
+               '— running the cockpit without the road');
 }
-renderer.setClearColor(0x03040a, 1);
 
 // §6.5: do NOT preventDefault() on context-lost. That promises a restore this
 // page cannot guarantee, and trades the browser's own recovery for a permanent
@@ -392,7 +403,8 @@ canvas.addEventListener('webglcontextrestored', () => {
 // the GC gets round to it, which is exactly how a page talks itself into the
 // block above -- reload often enough and the contexts outlive the pages.
 addEventListener('pagehide', () => {
-  try { renderer.dispose(); renderer.forceContextLoss(); } catch (e) {}
+  try { renderer && renderer.dispose(); renderer && renderer.forceContextLoss(); }
+  catch (e) {}
 });
 
 let lastW = 0, lastH = 0;
@@ -400,10 +412,12 @@ function resize() {
   const w = Math.max(1, innerWidth), h = Math.max(1, innerHeight);
   if (w === lastW && h === lastH) return;
   lastW = w; lastH = h;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setSize(w, h, false);   // CSS size is pinned to 100% in the
+  if (renderer) {
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(w, h, false); // CSS size is pinned to 100% in the
                                    // stylesheet; see #gl there.
-  camera.aspect = w / h; camera.updateProjectionMatrix();
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
   const dc = document.getElementById('dashcv');
   const pr = Math.min(devicePixelRatio, 2);
   dc.width = Math.round(w * pr); dc.height = Math.round(h * pr);
@@ -642,7 +656,9 @@ function mkBoard(side, i) {
   c.width = SIGN_W; c.height = SIGN_H;
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  // Module-level, and it runs before the frame loop -- so this is the line
+  // that turned 'no GPU' back into a dead page after the throw was removed.
+  if (renderer) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const grp = new THREE.Group();
   const glow = new THREE.Mesh(
     new THREE.PlaneGeometry(PANEL_W * 1.06, PANEL_H * 1.1),
@@ -917,7 +933,12 @@ addEventListener('keydown', e => {
   if (k >= '1' && k <= '7') {
     const names = Object.keys(gaugesFor(cockpit.lane));
     const t = names[Number(k) - 1];
-    if (t) { cockpit.tube = t; queueSave(); openInspect('rating', t); }
+    if (t) {
+      cockpit.tube = t; queueSave();
+      openInspect('rating', t, null, sourceRect('tube', t, {
+        gauges: gaugesFor(cockpit.lane), look: cockpit.look,
+        actions: cockpit.actions, tv: cockpit.tv }));
+    }
   }
   // PageUp/PageDown are HELD, not tapped: they feed the same acceleration model
   // the flight controls use, so scrubbing the journal feels like flying rather
@@ -1003,11 +1024,11 @@ function soakSample(note) {
            long_50ms: w.filter(x => x > 50).length },
     hidden_frac: soakTicks ? +(soakHidden / soakTicks).toFixed(3) : null,
     visibility: document.visibilityState,
-    info: { geometries: renderer.info.memory.geometries,
+    info: renderer ? { geometries: renderer.info.memory.geometries,
             textures: renderer.info.memory.textures,
             programs: (renderer.info.programs && renderer.info.programs.length) || null,
             calls: renderer.info.render.calls,
-            triangles: renderer.info.render.triangles },
+            triangles: renderer.info.render.triangles } : null,
     drive: +drive.toFixed(1), shipM: +shipM.toFixed(2), baseM,
     journal: journal.size, boards: boards.length,
     world_at: (world && world.at) || null,
@@ -1052,6 +1073,28 @@ const _corners = [[-1, READ_Z0], [1, READ_Z0], [1, READ_Z1], [-1, READ_Z1]]
 const _p = new THREE.Vector3();
 const _rc = new THREE.Vector3();
 
+// The instrument's current shape, in the dashboard's own design space. null
+// when nothing on the dash is open, which is also what tells the dash not to
+// paint a plate.
+function morphRect() {
+  if (!morphFrom || morphT < 0.001) return null;
+  return lerpRect(morphFrom, MORPH_PANEL, morphT);
+}
+
+// Design space -> client pixels, using the SAME transform hitTest inverts, so
+// what you clicked and what grows out of it cannot disagree. Any drift here
+// shows up as a panel that misses the dial it came from.
+function designToClient(r) {
+  const dc = document.getElementById('dashcv');
+  if (!dc.width || !lastW) return null;
+  const s = dc.width / DESIGN.w;
+  const lift = cockpit.tv ? 0 : (cockpit.look || 0) * (dc.height * 0.17);
+  const ty = dc.height - DESIGN.h * s - lift;
+  const k = lastW / dc.width;              // canvas pixels -> CSS pixels
+  return { x: r.x * s * k, y: (ty + r.y * s) * k,
+           w: r.w * s * k, h: r.h * s * k };
+}
+
 function readCentre() {
   // World-space middle of the standing surface. Uses matrixWorld, so it is
   // only meaningful after the hinge has been posed for this frame.
@@ -1068,9 +1111,15 @@ window.__tuneRead = (a, z0, z1, hz, d) => {
                                    (i < 2 ? READ_Z0 : READ_Z1)));
   return [READ_ANGLE, READ_Z0, READ_Z1, HINGE_Z, READ_DIST];
 };
-window.__inspect = (kind, name, lane) => openInspect(kind, name, lane);
+window.__src = (k, n) => sourceRect(k, n, {
+  gauges: gaugesFor(cockpit.lane), look: cockpit.look,
+  actions: cockpit.actions, tv: cockpit.tv });
+window.__inspect = (kind, name, lane, from) => openInspect(kind, name, lane, from);
+window.__openReading = m => openReading(m);
 window.__read = () => ({
-  reading, pitch: +readPitch.toFixed(3), rect: readRect(),
+  reading, source: readSource, morphT: +morphT.toFixed(3),
+  morph: morphRect(), morphClient: morphRect() && designToClient(morphRect()),
+  pitch: +readPitch.toFixed(3), rect: readRect(),
   hinge: +roadHinge.rotation.x.toFixed(3), view: [lastW, lastH],
   cam: [camera.position.x, camera.position.y, camera.position.z].map(n => +n.toFixed(1)),
   dist: READ_DIST, angle: READ_ANGLE, band: [READ_Z0, READ_Z1],
@@ -1137,8 +1186,12 @@ function frame(now) {
   // levels off. A pane of text over a road still moving underneath is the
   // worst of both -- unreadable AND not flown. readPitch eases so the stop is
   // a deceleration you can see, not a freeze frame.
-  readPitch += ((reading !== null ? 1 : 0) - readPitch) * Math.min(1, dt * 3.5);
-  const fly = 1 - readPitch;
+  const wantRoad = (reading !== null && readSource === 'road') ? 1 : 0;
+  const wantMorph = (reading !== null && readSource === 'dash') ? 1 : 0;
+  readPitch += (wantRoad - readPitch) * Math.min(1, dt * 3.5);
+  morphT += (wantMorph - morphT) * Math.min(1, dt * 4.5);
+  holdT += ((reading !== null ? 1 : 0) - holdT) * Math.min(1, dt * 3.5);
+  const fly = 1 - holdT;
 
   const scrubbed = flyScrub(dt);
   drive += scrubbed * S;
@@ -1152,6 +1205,8 @@ function frame(now) {
   altitude += (altitudeTarget - altitude) * Math.min(1, dt * 0.5);
   flyShip(dt);
 
+  // ---- the scenery, which is the only part that needs a GPU --------------
+  if (!noGL) {
   updateRibbons();
   updateWarp(drive, speed, ship.x, ship.y);
   crawl.update(drive, corridorX, corridorY);
@@ -1246,8 +1301,9 @@ function frame(now) {
 
   // looking down tilts the eye toward the console; reading overrides it and
   // brings the eye level, because you have stopped to look at something ahead
-  cockpit.look += ((reading !== null ? 0 : cockpit.lookTarget) - cockpit.look)
-                  * Math.min(1, dt * 4);
+  cockpit.look += (((reading !== null && readSource === 'road') ? 0
+                    : (readSource === 'dash' && reading !== null) ? 1
+                    : cockpit.lookTarget) - cockpit.look) * Math.min(1, dt * 4);
 
   renderer.render(scene, camera);
 
@@ -1287,6 +1343,13 @@ function frame(now) {
     }
     grabOut = { at: +readPitch.toFixed(2), rows };
   }
+  } else if (grabWant) {
+    // Asked to watch a frame that cannot be drawn. Say so rather than hanging
+    // on a promise that will time out in 20 seconds with no reason given.
+    grabWant = null;
+    grabOut = { at: +readPitch.toFixed(2), rows: ['(no GPU — nothing is drawn)'] };
+  }
+  // ---- the cockpit, which does not --------------------------------------
 
   placeRead();
 
@@ -1314,6 +1377,7 @@ function frame(now) {
     sel: cockpit.sel,
     screens: cockpit.screens, tv: cockpit.tv,
     firing: cockpit.firing, result: cockpit.result,
+    morph: morphRect(), morphT,
   });
   document.getElementById('mp').textContent = Math.round(shipM).toLocaleString();
 }
@@ -1331,12 +1395,16 @@ setInterval(() => {
 // It is called AFTER render(), when the hinge's matrixWorld is current.
 function placeRead() {
   const box = document.getElementById('readbox');
-  // The dim layer lives as long as the fold does, so closing plays backwards
-  // instead of snapping the page away while the road is still standing.
-  readEl.classList.toggle('on', reading !== null || readPitch > 0.004);
-  readEl.style.background = 'rgba(3,4,10,' + (0.45 * readPitch).toFixed(3) + ')';
-  if (readPitch < 0.004 && reading === null) { box.style.display = 'none'; return; }
-  const r = readRect();
+  // Whichever surface opened, the panel is pinned to IT. `open` is the larger
+  // of the two curves so closing plays backwards rather than snapping the page
+  // away while the thing it came out of is still moving.
+  const open = Math.max(readPitch, morphT);
+  readEl.classList.toggle('on', reading !== null || open > 0.004);
+  readEl.style.background = 'rgba(3,4,10,' + (0.45 * open).toFixed(3) + ')';
+  if (open < 0.004 && reading === null) { box.style.display = 'none'; return; }
+  const m = morphRect();
+  const r = m ? designToClient(m) : readRect();
+  if (!r) { box.style.display = 'none'; return; }
   // Behind the camera, or degenerate: project() wraps the sign of x/y when a
   // corner is behind the eye, which turns the rect inside out. Rather than
   // draw a panel in the wrong place, do not draw one.
@@ -1358,7 +1426,9 @@ function placeRead() {
   box.style.width = w + 'px'; box.style.height = h + 'px';
   // Fades in with the fold rather than on its own clock, so there is never a
   // frame where the page is legible and the road it belongs to is not.
-  box.style.opacity = Math.min(1, Math.max(0, (readPitch - 0.25) / 0.6));
+  // The text arrives once the shape has mostly finished becoming a page. Any
+  // earlier and you are reading a paragraph inside a circle.
+  box.style.opacity = Math.min(1, Math.max(0, (open - 0.45) / 0.45));
 }
 
 // Keep the iframe glued to the monitor's screen rect. The rect comes from the
@@ -1409,10 +1479,11 @@ window.__ravio = () => ({
     .map(([k, v]) => [k, v && v.value])),
   frames, drive, baseM, journal: journal.size, ship: { x: +ship.x.toFixed(1), y: +ship.y.toFixed(1) },
   size: { w: lastW, h: lastH }, steer: steer(), altitude: +altitude.toFixed(1),
-  info: { geometries: renderer.info.memory.geometries,
+  noGL,
+  info: renderer ? { geometries: renderer.info.memory.geometries,
           textures: renderer.info.memory.textures,
           calls: renderer.info.render.calls,
-          triangles: renderer.info.render.triangles },
+          triangles: renderer.info.render.triangles } : null,
   signs: boards.map(b => b.m),
 });
 
@@ -1430,8 +1501,16 @@ window.__ravio = () => ({
 // reading pane over a moving road is the worst of both -- you cannot read it
 // and you are not flying it.
 const readEl = document.getElementById('read');
-let reading = null;            // the milepost being read, or null
-let readPitch = 0;             // 0 flying, 1 upright; eased, never snapped
+let reading = null;            // the view being read, or null
+// WHICH SURFACE OPENED. The road folds only when you clicked the road; a dial
+// or the monitor grows in place instead, because standing the whole world up to
+// read an instrument that is already in front of you answers a question nobody
+// asked.
+let readSource = 'road';
+let readPitch = 0;             // road fold: 0 flying, 1 upright; eased
+let morphT = 0;                // instrument grow: 0 instrument, 1 page
+let morphFrom = null;          // the design-space rect it grew out of
+let holdT = 0;                 // flight hold, shared by both routes
 
 function readTitle(row, m) {
   if (!row) return 'Milepost ' + m + ' — nothing recorded here';
@@ -1455,9 +1534,16 @@ function readTitle(row, m) {
 //            through /act, the ones without are console pages and say so
 let inspectToken = 0;
 
-async function openInspect(kind, name, lane) {
+async function openInspect(kind, name, lane, from) {
   const token = ++inspectToken;
   reading = 'inspect:' + kind + ':' + (name || '');
+  // An instrument opened it, so the instrument becomes the page. Without a
+  // source rect there is nothing to grow FROM, and the road is the wrong
+  // answer -- fall back to the middle of the dash rather than folding a road
+  // nobody clicked.
+  readSource = 'dash';
+  morphFrom = from || { x: DESIGN.w / 2 - 90, y: DESIGN.h / 2 - 60,
+                        w: 180, h: 120, r: 12 };
   const box = document.getElementById('readbox');
   box.classList.add('inspect');
   document.getElementById('readm').textContent = name || kind;
@@ -1574,6 +1660,8 @@ function openConsole(a) {
 
 function openReading(m) {
   reading = m;
+  readSource = 'road';
+  morphFrom = null;
   document.getElementById('readbox').classList.remove('inspect');
   const row = journal.get(m) || null;
   document.getElementById('readm').textContent = '№ ' + m;
@@ -2282,17 +2370,22 @@ dashCanvas.addEventListener('click', ev => {
     }
     return;
   }
+  const src = k => sourceRect(k, hit.name, {
+    gauges: gaugesFor(cockpit.lane), look: cockpit.look,
+    actions: cockpit.actions, tv: cockpit.tv });
   if (hit.kind === 'tube') {
     // Still lights the tube on the monitor -- that readout is the glance
-    // version and worth keeping -- but a click now also opens what is behind
-    // the number, which is the part that was missing.
+    // version and worth keeping -- but the tube itself now grows into the
+    // page behind the number.
     cockpit.tube = hit.name; queueSave();
-    openInspect('rating', hit.name);
+    openInspect('rating', hit.name, null, src('tube'));
   } else if (hit.kind === 'gauge') {
-    if (hit.name === 'evidence') openInspect('rating', 'evidence');
-    else { cockpit.tube = null; openInspect('lane'); }
-  } else if (hit.kind === 'screens') {
-    openInspect('lane');
+    // The dial you clicked becomes the page. DRIVE is speed and backlog, so it
+    // opens the lane rather than a rating it does not have.
+    openInspect(hit.name === 'evidence' ? 'rating' : 'lane',
+                hit.name === 'evidence' ? 'evidence' : null, null, src('gauge'));
+  } else if (hit.kind === 'monitor' || hit.kind === 'screens') {
+    openInspect('lane', null, null, src('monitor'));
   } else if (hit.kind === 'row') {
     cockpit.sel = hit.index;
     fireSelected();

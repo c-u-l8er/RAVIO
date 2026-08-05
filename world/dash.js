@@ -458,6 +458,17 @@ export function drawDash(c, W, H, st) {
   c.font = '600 ' + Math.max(13, Math.round(H * 0.015)) + 'px Arial';
   c.fillText(look > 0.5 ? 'V · look up      ↑/↓ · select'
                         : 'V · look down into the cockpit', W * 0.5, H - 14);
+
+  // Last, and inside the same design transform the instruments were drawn in,
+  // so the plate grows out of the dial rather than appearing on top of it.
+  if (st.morph) {
+    const s2 = W / DW;
+    c.save();
+    c.translate(0, H - DH * s2 - (st.tv ? 0 : look * (H * 0.17)));
+    c.scale(s2, s2);
+    drawMorph(c, st.morph, st.morphT || 0);
+    c.restore();
+  }
 }
 
 
@@ -465,6 +476,67 @@ export function drawDash(c, W, H, st) {
 // The same geometry drawDash paints with, run backwards. Deriving the rects
 // here rather than hard-coding a second copy is what stops the clickable areas
 // drifting away from the drawn ones the first time a layout constant changes.
+// --- morphing an instrument into its own page -------------------------------
+// The road folds up when you click the ROAD. Everything on the dashboard is a
+// different surface, and each one should become the page in its own right: the
+// dial you clicked grows into the panel, the monitor you clicked grows into the
+// panel. Standing the road up to read a gauge was answering a question nobody
+// asked -- the gauge is right there.
+//
+// All of these are DESIGN-space rectangles (1920x1080). The renderer converts.
+export const DESIGN = { w: DW, h: DH };
+
+// Where any instrument grows to. Inset rather than full-bleed so the thing it
+// grew out of is still visible around the edge -- otherwise the morph reads as
+// a screen change rather than as this object opening.
+export const PANEL = { x: 210, y: 96, w: DW - 420, h: DH - 300, r: 26 };
+
+export function sourceRect(kind, name, st) {
+  if (kind === 'gauge') {
+    const cx = name === 'drive' ? 1744 : 176, cy = 892, r = 122;
+    return { x: cx - r, y: cy - r, w: r * 2, h: r * 2, r };
+  }
+  if (kind === 'tube') {
+    const names = Object.keys(st.gauges || {});
+    const i = Math.max(0, names.indexOf(name));
+    const x0 = 982, base = 790, span = 30 * (13 + 8) - 8;
+    const slot = span / Math.max(1, names.length), tw = slot - 14, th = 74;
+    return { x: x0 + i * slot, y: base - th, w: tw, h: th, r: 5 };
+  }
+  if (kind === 'monitor' || kind === 'screens') {
+    const m = monRect(st.look || 0, (st.actions || []).length, !!st.tv);
+    return { x: m.x, y: m.y, w: m.w, h: m.h, r: 14 };
+  }
+  return { x: DW / 2 - 60, y: DH / 2 - 40, w: 120, h: 80, r: 10 };
+}
+
+export function lerpRect(a, b, t) {
+  const k = t * t * (3 - 2 * t);          // smoothstep; a linear grow reads mechanical
+  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k,
+           w: a.w + (b.w - a.w) * k, h: a.h + (b.h - a.h) * k,
+           r: a.r + (b.r - a.r) * k };
+}
+
+// The plate the instrument becomes. Drawn on the dash canvas, in the same
+// design space as the instrument, so the growth is continuous with the thing
+// that started it rather than a DOM box appearing over the top of it.
+export function drawMorph(c, m, t) {
+  c.save();
+  c.globalAlpha = Math.min(1, t * 2.2);
+  rr(c, m.x, m.y, m.w, m.h, Math.max(2, m.r));
+  c.fillStyle = 'rgba(7,11,22,0.96)';
+  c.fill();
+  c.lineWidth = 2.5;
+  c.strokeStyle = 'rgba(45,226,230,' + (0.30 + 0.45 * t).toFixed(3) + ')';
+  c.stroke();
+  // an inner rim, so the plate still reads as an instrument face mid-grow
+  rr(c, m.x + 6, m.y + 6, m.w - 12, m.h - 12, Math.max(1, m.r - 5));
+  c.lineWidth = 1;
+  c.strokeStyle = 'rgba(45,226,230,0.13)';
+  c.stroke();
+  c.restore();
+}
+
 export function hitTest(px, py, W, H, st) {
   const look = st.look || 0;
   const s = W / DW;
@@ -506,9 +578,18 @@ export function hitTest(px, py, W, H, st) {
     if (Math.hypot(x - gx, y - gy) <= 132) return { kind: 'gauge', name: kind };
   }
 
-  // The bezel around the monitor while a page is up. The iframe itself takes
-  // its own clicks; this is the frame around it, which is the only part of the
-  // screen the cockpit still owns.
+  // THE MONITOR ITSELF, while you are leaning in and no page is loaded. This is
+  // the screen, not the frame around it: the rows sit on it and are tested
+  // first above, so anything else on the glass opens the screen.
+  if (look > 0.35 && !st.tv) {
+    const m = monRect(look, (st.actions || []).length, false);
+    if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h)
+      return { kind: 'monitor' };
+  }
+
+  // The bezel around the monitor while a page IS up. The iframe takes its own
+  // clicks -- it is a real page -- so the frame is the only part of the screen
+  // the cockpit still owns while something is showing on it.
   if (st.tv && y > 712) return { kind: 'screens' };
 
   // the dash face itself toggles the lean, so the cockpit is reachable by mouse
