@@ -1579,6 +1579,16 @@ way to tune a surface in a pane that cannot be screenshotted. Three results wort
 - It will never be full-bleed, and no tuning changes that — the shape of the panel is the
   shape of the road. The viewport clamp is therefore a constraint, not a guard.
 
+**Watch it, do not infer it.** `window.__grab(cols, rows)` reads the framebuffer back as
+ASCII *immediately after* `renderer.render()` -- the drawing buffer is not preserved, so
+anything asked for later returns a cleared one, and "I took a screenshot and it was black"
+is the wrong conclusion drawn from the wrong hook. Sampling the fold at several values of
+`readPitch` is the only way to see the transition in a pane that cannot be screenshotted,
+and the first time it was actually watched it showed two things every endpoint measurement
+had missed: the plate ran off the bottom of the frame, and the mid-fold was thick with
+sign, dash and crawl texture. Both were fixed by looking. Note the readback contains the
+WebGL scene ONLY -- the panel is DOM and never appears in it.
+
 **A measurement that lied, and why.** An early sweep reported the dolly having no effect
 at all. It sampled every 90 ms in a backgrounded tab rendering at **1 fps**, so most
 samples read a frame that had never been posed. Measurements have to outlast a frame, and

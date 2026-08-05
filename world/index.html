@@ -168,11 +168,13 @@
                    text-transform:uppercase; }
   #readbody .f span { color:#cfd6ea; overflow:hidden; text-overflow:ellipsis;
                       white-space:nowrap; max-width:34ch; }
-  /* The briefing gets the room the metadata used to take. */
-  #readchat { flex:1 1 auto; }
 
+  /* GROWS. This was `flex:0 1 38%` and a later `flex:1 1 auto` in the metadata
+     block never won -- same specificity, earlier in the file -- so the briefing
+     could not take the slack and 113px of the panel sat empty below the reply
+     box. Fixed at the source rather than by piling on another override. */
   #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
-              flex:0 1 38%; min-height:0; overflow:auto; padding:12px 20px; }
+              flex:1 1 auto; min-height:0; overflow:auto; padding:12px 20px; }
   #readchat .cm { font:400 14px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
                   margin:0 0 10px; padding-left:11px;
                   border-left:2px solid rgba(127,138,166,.4); }
@@ -334,7 +336,7 @@ setInterval(resize, 1000);
 // cannot disagree about where the surface is.
 let HINGE_Z = -70;                 // where the road folds, just ahead of the eye
 let READ_ANGLE = 1.15;             // radians at full upright (~66 deg)
-let READ_DIST = 170;               // how close the ship comes to the standing wall
+let READ_DIST = 196;               // how close the ship comes to the standing wall
 const roadHinge = new THREE.Group();
 const roadWorld = new THREE.Group();
 roadHinge.position.z = HINGE_Z;
@@ -1008,6 +1010,18 @@ function readRect() {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
+// Ask for a framebuffer readback; the frame loop fulfils it right after render.
+let grabWant = null, grabOut = null;
+window.__grab = (cols = 78, rows = 26) => new Promise(res => {
+  grabWant = [cols, rows]; grabOut = null;
+  const t0 = Date.now();
+  (function wait() {
+    if (grabOut) return res(grabOut);
+    if (Date.now() - t0 > 20000) return res({ error: 'no frame was drawn' });
+    setTimeout(wait, 120);
+  })();
+});
+
 // --- frame -----------------------------------------------------------------
 let drive = 0, frames = 0;
 let last = performance.now(), lastTick = last;
@@ -1087,17 +1101,22 @@ function frame(now) {
   // The centreline dashes and the crawl morph along with the deck, which means
   // they bunch up into the band as it closes. Fade them: a stack of 46 dashes
   // and a column of narration behind the page is texture, not information.
+  // Gone by the time the fold is a third in, not fading all the way to the
+  // end: a framebuffer readback at pitch 0.35 was still thick with sign, dash
+  // and crawl texture, and that clutter is what made the transition read as
+  // noise instead of as a movement.
+  const clutter = Math.max(0, 1 - readPitch * 3);
   dashMat.transparent = true;
-  dashMat.opacity = 1 - readPitch;
-  crawl.mesh.material.opacity = 1 - readPitch;
+  dashMat.opacity = clutter;
+  crawl.mesh.material.opacity = clutter;
 
   const wantClear = readPitch > 0.002;
   for (const b of boards) {
     const pm = b.grp.children[1].material, gm = b.grp.children[0].material;
     if (pm.transparent !== wantClear) { pm.transparent = wantClear; pm.needsUpdate = true; }
-    pm.opacity = 1 - readPitch;
-    gm.opacity = 0.13 * (1 - readPitch);
-    b.grp.visible = readPitch < 0.995;
+    pm.opacity = clutter;
+    gm.opacity = 0.13 * clutter;
+    b.grp.visible = clutter > 0.005;
   }
 
   // The ship closes on the surface as the road folds. Without this the wall is
@@ -1134,6 +1153,39 @@ function frame(now) {
                   * Math.min(1, dt * 4);
 
   renderer.render(scene, camera);
+
+  // Read the frame back the moment it exists. The drawing buffer is not
+  // preserved, so anything asked for later gets a cleared buffer -- which is
+  // why "I took a screenshot and it was black" is the wrong conclusion from
+  // the wrong hook. §15's M2 proof used this same trick; this just makes it
+  // callable, so the animation can be WATCHED rather than inferred from its
+  // endpoints.
+  if (grabWant) {
+    const [gc, gr] = grabWant; grabWant = null;
+    const gl = renderer.getContext();
+    const buf = new Uint8Array(lastW * lastH * 4);
+    gl.readPixels(0, 0, lastW, lastH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const ramp = ' .:-=+*#%@';
+    const rows = [];
+    for (let r = 0; r < gr; r++) {
+      let line = '';
+      for (let c = 0; c < gc; c++) {
+        // Average a cell rather than point-sample it, or thin geometry
+        // disappears between samples and the readout lies about the scene.
+        let sum = 0, n = 0;
+        const x0 = Math.floor(c * lastW / gc), x1 = Math.floor((c + 1) * lastW / gc);
+        const y0 = Math.floor(r * lastH / gr), y1 = Math.floor((r + 1) * lastH / gr);
+        for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
+          const i = ((lastH - 1 - y) * lastW + x) * 4;
+          sum += (buf[i] * 0.30 + buf[i + 1] * 0.59 + buf[i + 2] * 0.11); n++;
+        }
+        const v = n ? sum / n : 0;
+        line += ramp[Math.max(0, Math.min(9, Math.round(v / 255 * 9 * 2.2)))];
+      }
+      rows.push(line);
+    }
+    grabOut = { at: +readPitch.toFixed(2), rows };
+  }
 
   placeRead();
 
