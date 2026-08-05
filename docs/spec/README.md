@@ -977,18 +977,40 @@ port with nothing behind it, fail-soft, exactly as designed, and therefore silen
 the **same contract** so a real Voicebox install can replace it by listening on the same
 port with nothing in RAVIO changing.
 
-**The engines are a compromise and should be named as one.** No sudo was available, so
-espeak-ng could not be installed, which rules out every phonemiser-based engine —
-**including Kokoro, which is what this section actually wants.** What runs instead:
+**The voice is Kokoro, as this section always wanted.** For one day it was not: Kokoro
+needs a phonemiser, the phonemiser is espeak-ng, and espeak-ng needs a package manager.
+`sudo pacman -S espeak-ng` closed that, and the compromise engine stayed on as a
+fallback rather than being deleted.
 
 | | |
 |---|---|
-| speak | `facebook/mms-tts-eng` — VITS, transformers-native, no phonemiser, ~145 MB, real-time on CPU |
+| speak | **hexgrad Kokoro-82M** via `kokoro-onnx` — 54 voices, 24 kHz, Apache-2.0, ~2.8 s of audio in well under a second of CPU once loaded |
+| speak · fallback | `facebook/mms-tts-eng` — kept so a missing 325 MB model file or a broken espeak-ng degrades to a *worse voice*, never to *no voice* |
 | hear | `openai/whisper-base.en` — ~145 MB, the smallest model that reliably takes a spoken sentence |
 
-Both under **`/usr/bin/python`**, not the asdf 3.13 that runs `bridge.py`: torch and
-transformers are installed for the system interpreter only, and getting this wrong
-produces a `ModuleNotFoundError` for a package that is plainly installed.
+**The pip package is `kokoro-onnx`, not `kokoro`.** The torch build caps at Python
+`<3.13` and both interpreters on this box are past it — system 3.14.2 and asdf 3.13.14.
+The ONNX build has no such cap, needs no second torch, and reuses the `onnxruntime`
+already installed.
+
+Installed into a venv created with `--system-site-packages`, so it *sees* the system
+torch rather than downloading a second multi-gigabyte copy. That venv, not
+`/usr/bin/python`, is what `tools/voicebox.sh` launches — and neither is the asdf 3.13
+that runs `bridge.py`, where none of this is importable at all.
+
+**`kokoro_possible()` is checked, never assumed**, and `/healthz` reports `engine` and
+`fallback` so a silent downgrade to the worse voice is impossible to miss.
+
+#### The measured difference, on the same sentence
+
+| engine | *"Ask the orchestrator what is blocking the substrate lane."* → STT |
+|---|---|
+| `mms-tts-eng` | *"At the **Orchistrader** what is blocking the substrate lane?"* |
+| **Kokoro-82M** | *"Ask the orchestrator what is blocking the substrate lane."* — **verbatim** |
+
+Same whisper model on both sides, so this is the synthesiser's articulation and nothing
+else. It does **not** mean transcription is now reliable — this is synthetic speech into
+the recogniser, which is the easy case, and the read-back below stays mandatory.
 
 `POST /listen` is an **addition** to the Voicebox contract, not part of it. A real
 Voicebox will 404 there and the cockpit treats that as *no ear*, not as an error — the
@@ -996,11 +1018,16 @@ same fail-soft rule as *no voice*.
 
 #### The read-back is a safety property, not a flourish
 
-Measured on the round trip: *"Ask the orchestrator what is blocking the substrate lane"*
-came back as **"At the Orchistrader what is blocking the substrate lane?"** That is the
-quality level, honestly stated. So the mic **speaks the transcript back and stops**, and
-sending stays a separate deliberate click. A transcription that becomes an instruction
-without a human hearing what it became is a way to dispatch work nobody asked for.
+The mic **speaks the transcript back and stops**; sending stays a separate deliberate
+click. A transcription that becomes an instruction without a human hearing what it
+became is a way to dispatch work nobody asked for.
+
+**This does not relax now that Kokoro round-trips verbatim.** That measurement is
+synthetic speech into the recogniser — clean, level, no room, no accent, no crosstalk —
+which is the easy case and not the one a microphone presents. `whisper-base.en` is still
+the smallest useful model, and the failure mode being guarded against is not a garbled
+sentence but a *plausible* one: the read-back exists for the mishearing that reads as a
+perfectly sensible different instruction.
 
 #### ONE VOICE AT A TIME — the rule, and the two bugs that produced it
 

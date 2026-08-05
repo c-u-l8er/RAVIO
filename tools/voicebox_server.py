@@ -13,38 +13,54 @@ the same port, and nothing in RAVIO changes. It adds one route Voicebox does
 not have -- `POST /listen` -- because the cockpit needs an ear as well as a
 mouth, and putting both behind one process keeps the voice in one place.
 
-ENGINES, and why these. No sudo was available, so espeak-ng could not be
-installed and every phonemiser-based engine (Kokoro included, which is what
-§11 actually wants) was off the table. What IS installed on this box is torch
-+ transformers under /usr/bin/python:
+ENGINES. §11 settled on Kokoro-82M and for one day this server could not run
+it: Kokoro needs a phonemiser, the phonemiser is espeak-ng, and installing
+espeak-ng needs a package manager. That was fixed by installing it, so Kokoro
+is now the voice and the stand-in stays behind it as a fallback.
 
-  speak   facebook/mms-tts-eng -- VITS, transformers-native, no phonemiser,
-          ~145 MB, real-time on CPU. Not as good as Kokoro. It is what runs
-          today without a package manager.
+  speak   hexgrad Kokoro-82M via kokoro-onnx -- 54 voices, 24 kHz, Apache-2.0,
+          ~3 s of audio in well under a second of CPU once loaded. THE voice.
+  speak   facebook/mms-tts-eng -- the fallback, and only that. Kept because a
+          missing 325 MB model file or a broken espeak-ng install must degrade
+          to a worse voice rather than to no voice: §11 puts the caption first
+          precisely so nothing in this file can stop the world.
   listen  openai/whisper-base.en -- ~145 MB, English only, and the smallest
           model that reliably transcribes a spoken sentence.
 
-Both load lazily on first use, so the server starts instantly and the first
-request pays for the download.
+The Kokoro path needs `kokoro-onnx` importable and both model files present;
+it is checked at import rather than assumed, and what actually got chosen is
+reported on `/healthz` so a silent downgrade is impossible to miss.
 
-    tools/voicebox.sh                 # or: /usr/bin/python tools/voicebox_server.py
+Everything loads lazily on first use, so the server starts instantly.
+
+    tools/voicebox.sh
 """
 
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 PORT = 17493
-TTS_MODEL = "facebook/mms-tts-eng"
+TTS_MODEL = "facebook/mms-tts-eng"          # the fallback, not the voice
 STT_MODEL = "openai/whisper-base.en"
 MAX_BODY = 32 * 1024 * 1024        # a minute of webm is ~1 MB; this is generous
 MAX_TEXT = 1200
 
+KOKORO_DIR = Path(os.environ.get(
+    "KOKORO_DIR", str(Path.home() / ".cache" / "ravio-voice")))
+KOKORO_ONNX = KOKORO_DIR / "kokoro-v1.0.onnx"
+KOKORO_VOICES = KOKORO_DIR / "voices-v1.0.bin"
+KOKORO_DEFAULT = "af_heart"
+ESPEAK_DATA = "/usr/share/espeak-ng-data"
+
 _lock = threading.Lock()
+_kok = {}
 _tts = {}
 _stt = {}
 
@@ -53,43 +69,72 @@ def log(*a):
     print("[voicebox]", *a, file=sys.stderr, flush=True)
 
 
+def kokoro_possible():
+    """Checked, never assumed. A downgrade has to be a fact, not a surprise."""
+    if not (KOKORO_ONNX.is_file() and KOKORO_VOICES.is_file()):
+        return False
+    import importlib.util
+    return importlib.util.find_spec("kokoro_onnx") is not None
+
+
 # --- text to speech ---------------------------------------------------------
 
+def kokoro():
+    with _lock:
+        if not _kok:
+            log("loading Kokoro-82M from", KOKORO_DIR)
+            os.environ.setdefault("ESPEAKNG_DATA_PATH", ESPEAK_DATA)
+            from kokoro_onnx import Kokoro
+            k = Kokoro(str(KOKORO_ONNX), str(KOKORO_VOICES))
+            _kok["k"] = k
+            _kok["voices"] = sorted(k.get_voices())
+            log("kokoro ready,", len(_kok["voices"]), "voices")
+    return _kok
+
+
 def tts():
-    """Load VITS once. Held under a lock: two first-requests at the same
-    instant would otherwise both pay the download and both hold a copy."""
+    """Load the fallback VITS once. Held under a lock: two first-requests at
+    the same instant would otherwise both pay the download and both hold a
+    copy."""
     with _lock:
         if not _tts:
-            log("loading", TTS_MODEL, "(first run downloads ~145 MB)")
+            log("loading fallback", TTS_MODEL, "(first run downloads ~145 MB)")
             from transformers import AutoTokenizer, VitsModel
             _tts["tok"] = AutoTokenizer.from_pretrained(TTS_MODEL)
             _tts["model"] = VitsModel.from_pretrained(TTS_MODEL)
             _tts["model"].eval()
-            log("tts ready, sample rate", _tts["model"].config.sampling_rate)
+            log("fallback ready, sample rate", _tts["model"].config.sampling_rate)
     return _tts
 
 
-def synth(text):
-    """Return WAV bytes. 16-bit PCM, written with the stdlib -- soundfile is
-    not installed and a WAV header is 44 bytes of well-documented struct."""
-    import torch
-    t = tts()
-    inputs = t["tok"](text, return_tensors="pt")
-    with torch.no_grad():
-        wave_f = t["model"](**inputs).waveform[0].cpu().numpy()
-    # VITS occasionally clips slightly; scale down rather than wrap around,
-    # because a wrapped sample is a click and a click is what people hear.
-    peak = float(abs(wave_f).max() or 1.0)
+def wav_bytes(samples, rate):
+    """16-bit PCM, written with the stdlib. A WAV header is 44 bytes of
+    well-documented struct and the fallback path must not need soundfile."""
+    # Clipping wraps rather than saturates in int16, and a wrapped sample is a
+    # click -- which is the one artefact a listener notices immediately.
+    peak = float(abs(samples).max() or 1.0)
     if peak > 1.0:
-        wave_f = wave_f / peak
-    pcm = (wave_f * 32767.0).astype("<i2").tobytes()
+        samples = samples / peak
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(int(t["model"].config.sampling_rate))
-        w.writeframes(pcm)
+        w.setframerate(int(rate))
+        w.writeframes((samples * 32767.0).astype("<i2").tobytes())
     return buf.getvalue()
+
+
+def synth(text, profile=None):
+    if kokoro_possible():
+        k = kokoro()
+        voice = profile if profile in k["voices"] else KOKORO_DEFAULT
+        samples, rate = k["k"].create(text, voice=voice, speed=1.0, lang="en-us")
+        return wav_bytes(samples, rate)
+    import torch
+    t = tts()
+    with torch.no_grad():
+        w = t["model"](**t["tok"](text, return_tensors="pt")).waveform[0].cpu().numpy()
+    return wav_bytes(w, t["model"].config.sampling_rate)
 
 
 # --- speech to text ---------------------------------------------------------
@@ -134,8 +179,18 @@ def transcribe(raw):
 
 # --- http -------------------------------------------------------------------
 
-PROFILES = [{"id": "default", "label": "mms-tts-eng",
-             "why": "VITS, no phonemiser, runs on CPU without a package manager"}]
+def profiles():
+    """Real voices when Kokoro is up, one honest entry when it is not.
+
+    The profile field in the Voicebox contract was a stub while the fallback
+    was the only engine; with 54 Kokoro voices it means something, so it
+    reports them rather than pretending there is one.
+    """
+    if not kokoro_possible():
+        return [{"id": "default", "label": TTS_MODEL,
+                 "why": "FALLBACK — Kokoro model files or kokoro-onnx missing"}]
+    return [{"id": v, "label": v, "default": v == KOKORO_DEFAULT,
+             "why": "Kokoro-82M"} for v in kokoro()["voices"]]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -168,11 +223,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/profiles":
-            return self._send(200, PROFILES)
+            return self._send(200, profiles())
         if path == "/healthz":
-            return self._send(200, {"ok": True, "tts_loaded": bool(_tts),
-                                    "stt_loaded": bool(_stt),
-                                    "tts_model": TTS_MODEL, "stt_model": STT_MODEL})
+            # `engine` is the load-bearing field: it says which voice actually
+            # answered, so a fallback can never be mistaken for the real one.
+            kok = kokoro_possible()
+            return self._send(200, {
+                "ok": True,
+                "engine": "kokoro-82m" if kok else TTS_MODEL,
+                "fallback": not kok,
+                "voices": len(_kok.get("voices") or []) if kok else 1,
+                "tts_loaded": bool(_kok) or bool(_tts),
+                "stt_loaded": bool(_stt),
+                "stt_model": STT_MODEL})
         return self._send(404, {"error": "no such route"})
 
     def do_POST(self):
@@ -194,7 +257,9 @@ class Handler(BaseHTTPRequestHandler):
                 # confidence is worse than a visible refusal.
                 return self._send(413, {"error": "text over %d chars" % MAX_TEXT})
             try:
-                return self._send(200, synth(text), "audio/wav")
+                return self._send(
+                    200, synth(text, (json.loads(raw).get("profile") or None)),
+                    "audio/wav")
             except Exception as exc:
                 log("speak failed:", repr(exc))
                 return self._send(500, {"error": repr(exc)[:300]})
