@@ -1188,6 +1188,12 @@ window.__openReading = m => openReading(m);
 window.__zoomSign = m => openInspect('lane', null, null, null, boardAt(m));
 window.__row = m => journal.get(m) || null;
 window.__clickSign = m => openSign(boardAt(m));
+window.__screen = id => {
+  const t = (cockpit.screens || []).find(x => x.id === id);
+  if (!t) return 'no screen ' + id;
+  cockpit.tv = t; cockpit.lookTarget = 1; closeReading(); queueSave();
+  return t;
+};
 window.__read = () => ({
   reading, source: readSource, morphT: +morphT.toFixed(3),
   zoomT: +zoomT.toFixed(3), hoverT: +hoverT.toFixed(3),

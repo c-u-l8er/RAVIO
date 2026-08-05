@@ -57,6 +57,9 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_AMP_HOME = HERE.parent / ".amp"
 WORLD_DIR = HERE / "world"
 
+# Pages the TV may show through the same-origin proxy. Not a general egress.
+EXT_HOSTS = ("code.traaviis.com", "traaviis.com")
+
 # --- cadence (seconds) ---------------------------------------------------
 # Deliberately slower than amp's own 3s console poll for /api/state: the
 # renderer interpolates, and a stale rating is never wrong the way a stale
@@ -1161,8 +1164,9 @@ def make_handler(bridge):
                      "why": "the real console, proxied same-origin so its api works",
                      "url": "/console", "lane": lane},
                     {"id": "code", "label": "code.traaviis.com",
-                     "why": "the deployed marketing site",
-                     "url": "https://code.traaviis.com"},
+                     "why": "the deployed marketing site, proxied so it frames "
+                            "and navigates like a local page",
+                     "url": "/ext/code.traaviis.com/"},
                 ]
                 try:
                     base = bridge.amp._probe()
@@ -1197,6 +1201,47 @@ def make_handler(bridge):
                 view = bridge.narrator.view()
                 view["next"] = u.as_dict() if u else None
                 return self._send(200, json.dumps(view), "application/json")
+            # ---- a framed OUTSIDE page, made same-origin ------------------
+            # A cross-origin iframe is opaque: its navigation is its own, its
+            # console is unreadable, and nothing here can tell whether it drew
+            # anything at all. code.traaviis.com frames and loads, and that was
+            # as much as could ever be established about it from this side.
+            #
+            # Proxying it is the same move already made for the amp console,
+            # for the same reason. Root-absolute URLs are rewritten so its own
+            # assets and links stay inside the proxy; relative ones resolve on
+            # their own under the prefix.
+            #
+            # ALLOWLISTED, deliberately. An unrestricted /ext/<host> on a
+            # loopback port is an open proxy, and this one exists to show two
+            # named pages on a screen.
+            if path.startswith("/ext/"):
+                rest = path[len("/ext/"):]
+                host, _, tail = rest.partition("/")
+                if host not in EXT_HOSTS:
+                    return self._send(403, b"not an allowed screen", "text/plain")
+                url = "https://%s/%s" % (host, tail)
+                if "?" in self.path:
+                    url += "?" + self.path.split("?", 1)[1]
+                try:
+                    req = urllib.request.Request(
+                        url, headers={"User-Agent": "ravio-screen/1.0",
+                                      "Accept": self.headers.get("Accept", "*/*")})
+                    with urllib.request.urlopen(req, timeout=20) as fh:
+                        body = fh.read()
+                        ctype = fh.headers.get("Content-Type", "application/octet-stream")
+                except Exception as exc:
+                    return self._send(502, ("screen unreachable: %r" % exc).encode(),
+                                      "text/plain")
+                if "text/html" in ctype or "text/css" in ctype:
+                    pre = ("/ext/%s/" % host).encode()
+                    text = body
+                    for attr in (b'href="/', b'src="/', b"href='/", b"src='/"):
+                        text = text.replace(attr, attr[:-1] + pre)
+                    text = text.replace(b'url(/', b'url(' + pre)
+                    body = text
+                return self._send(200, body, ctype)
+
             if path == "/inspect.json":
                 q = urllib.parse.parse_qs(
                     self.path.split("?")[1] if "?" in self.path else "")
