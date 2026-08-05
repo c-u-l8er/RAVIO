@@ -673,10 +673,48 @@ class World:
 # loops
 # =========================================================================
 
+class SoakLog:
+    """Renderer telemetry, appended one JSON object per line.
+
+    §6.5 asks for "flat over 24 hours" and the packet says plainly that nobody
+    has earned that claim. This is the instrument that could earn it. It is a
+    write path, but it writes RAVIO's OWN file and never touches amp -- the
+    read-only guarantee is about `.amp/amp.db`, not about the bridge keeping
+    notes on itself.
+
+    The page's clock is recorded but never trusted for ORDER: `at` is stamped
+    here, on arrival, so a tab that was suspended and resumed cannot reorder
+    the log by lying about `uptime_s`.
+    """
+
+    KEEP = ("uptime_s", "frames", "win", "hidden_frac", "info", "heap_mb",
+            "drive", "shipM", "baseM", "journal", "boards", "world_at",
+            "visibility", "note")
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.n = sum(1 for _ in self.path.open()) if self.path.exists() else 0
+
+    def append(self, sample):
+        row = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        for k in self.KEEP:
+            if k in sample:
+                row[k] = sample[k]
+        line = json.dumps(row, separators=(",", ":"))
+        with self.lock:
+            with self.path.open("a") as fh:
+                fh.write(line + "\n")
+            self.n += 1
+        return self.n
+
+
 class Bridge:
     def __init__(self, amp_home, port, span=64):
         self.amp = Amp(amp_home)
         self.journal = Journal(HERE / ".ravio" / "journal.db")
+        self.soak = SoakLog(HERE / ".ravio" / "soak.jsonl")
         self.world = World(self.amp, self.journal)
         self.narrator = narrator.Narrator()
         self.port = port
@@ -933,6 +971,7 @@ def make_handler(bridge):
             if path == "/healthz":
                 return self._send(200, json.dumps({
                     "ok": True, "cursor": bridge.journal.head(),
+                    "soak": bridge.soak.n,
                     "console": bridge.world.console}), "application/json")
             # static, from world/ only, with the usual traversal guard
             rel = path.lstrip("/") or "index.html"
@@ -980,6 +1019,20 @@ def make_handler(bridge):
                     return self._send(503, json.dumps(
                         {"ok": False, "why": ctype}), "application/json")
                 return self._send(200, audio, ctype)
+            # Telemetry about the RENDERER, not a control. Nothing here reaches
+            # amp, and a malformed or hostile sample can at worst write a line
+            # of its own keys to a local file the report tool reads.
+            if self.path.split("?")[0] == "/soak":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    sample = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                if not isinstance(sample, dict):
+                    return self._send(400, b"not an object", "text/plain")
+                return self._send(200, json.dumps(
+                    {"ok": True, "n": bridge.soak.append(sample)}),
+                    "application/json")
             if self.path.startswith("/api/"):
                 n = int(self.headers.get("Content-Length") or 0)
                 return self._proxy(self.path, self.rfile.read(n), "POST")

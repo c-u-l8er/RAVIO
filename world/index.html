@@ -656,11 +656,77 @@ function flyShip(dt) {
   ship.roll += (-tx * 0.28 - ship.roll) * Math.min(1, dt * 5);
 }
 
+// --- soak instrumentation --------------------------------------------------
+// "Flat over 24 hours" was a claim nobody had earned, so this is an instrument
+// rather than an assertion. Once a minute it posts renderer.info plus the
+// interval's frame times to the bridge, which stamps arrival and appends a
+// line; tools/soak_report.py turns the file into a verdict, or refuses to.
+//
+// hidden_frac is load-bearing. Backgrounded, rAF stops and the 250 ms watchdog
+// drives frame() instead, so that interval's frame times describe a throttled
+// tab and not the stream. Recording it lets the report DROP those intervals
+// instead of averaging them in and calling the result performance.
+const SOAK_MS = 60000;
+let soakWin = [], soakHidden = 0, soakTicks = 0, soakLast = null, soakN = 0;
+const soakT0 = performance.now();
+
+function soakFrame(ms) {
+  soakWin.push(ms);
+  soakTicks++;
+  if (document.visibilityState === 'hidden') soakHidden++;
+}
+
+function soakPct(sorted, p) {
+  if (!sorted.length) return null;
+  return +sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(2);
+}
+
+function soakSample(note) {
+  const w = soakWin.slice().sort((a, b) => a - b);
+  const sum = w.reduce((a, b) => a + b, 0);
+  const s = {
+    uptime_s: +((performance.now() - soakT0) / 1000).toFixed(1),
+    frames,
+    win: { n: w.length,
+           ms_mean: w.length ? +(sum / w.length).toFixed(2) : null,
+           ms_p50: soakPct(w, 0.50), ms_p95: soakPct(w, 0.95),
+           ms_max: w.length ? +w[w.length - 1].toFixed(2) : null,
+           long_50ms: w.filter(x => x > 50).length },
+    hidden_frac: soakTicks ? +(soakHidden / soakTicks).toFixed(3) : null,
+    visibility: document.visibilityState,
+    info: { geometries: renderer.info.memory.geometries,
+            textures: renderer.info.memory.textures,
+            programs: (renderer.info.programs && renderer.info.programs.length) || null,
+            calls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles },
+    drive: +drive.toFixed(1), shipM: +shipM.toFixed(2), baseM,
+    journal: journal.size, boards: boards.length,
+    world_at: (world && world.at) || null,
+  };
+  // performance.memory is Chrome-only and quantised. Absent is absent; it is
+  // never reported as 0, for the same reason a gauge reads `unrecorded`.
+  const mem = performance.memory;
+  if (mem && mem.usedJSHeapSize) s.heap_mb = +(mem.usedJSHeapSize / 1048576).toFixed(1);
+  if (note) s.note = note;
+  soakWin = []; soakHidden = 0; soakTicks = 0;
+  soakLast = s;
+  fetch('soak', { method: 'POST', keepalive: true,
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(s) })
+    .then(r => r.json()).then(r => { soakN = r.n || soakN; })
+    .catch(() => {});          // a dropped sample is a gap in the log, not an error
+  return s;
+}
+setInterval(() => soakSample(null), SOAK_MS);
+window.__soak = () => ({ n: soakN, last: soakLast, pending: soakWin.length });
+window.__soakNow = () => soakSample('manual');
+
 // --- frame -----------------------------------------------------------------
 let drive = 0, frames = 0;
 let last = performance.now(), lastTick = last;
 
 function frame(now) {
+  soakFrame(now - last);
   const dt = Math.min((now - last) / 1000, 0.1); last = now; frames++; lastTick = now;
 
   const base = (world && world.car && world.car.speed_u) || 5;
