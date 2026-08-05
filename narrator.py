@@ -111,7 +111,10 @@ NARRATOR_VERSION = "ravio.narrator.v1"
 # It also lives here rather than in the voice server, so that swapping in a
 # real Voicebox does not take the pronunciations with it.
 SPOKEN = {
-    "TRAAVIIS": "Travis",           # a name, stretched for the eye
+    # Said "Sivart" -- Travis backwards, which is what the lane is named for.
+    # The written form never changes: the sign, the graph and the caption all
+    # still say TRAAVIIS, and only the ear gets this.
+    "TRAAVIIS": "Sivart",
     "RAVIO": "Ravio",
     "TRVM": "T R V M",              # no vowels: an initialism, spell it
     "WRL": "W R L",
