@@ -30,7 +30,8 @@ door and states only what is settled, what is measured, and what is blocked.
 | **M2.5** — cockpit, districts, acting | **DONE.** Unplanned; see §15. Flight model, district/lane switching, the seven-tube gauge rack, ad copy on quiet mileposts, the road-laid narration crawl, procedural sky, click-to-act through amp's own published routes, the console on the screen. |
 | M3 — off-ramp geometry | **paper only, and D2 is why.** Altitude and corridor bend are done; the path-indexed centreline is not started. |
 | M4 — screens | **part built.** Direction fields are billboards and the screen is a DOM iframe; no `VideoTexture`, no film played. |
-| M5 — voice | **gate built, voice absent.** Moderation is server-side on `POST /speak`; Voicebox reports `available: false` and the road drives on. |
+| **M2.6** — pull over and talk | **DONE 2026-08-05.** The road is clickable: the world stops, stands up, and re-renders the milepost as a page with the briefing under it, a reply field, and a mic. Wheel scrubs the journal. See §15. |
+| M5 — voice | **VOICE IS UP.** `tools/voicebox.sh` — the server `narrator.py` had been talking to since 2026-08-04 without it ever existing. `mms-tts-eng` to speak, `whisper-base.en` to hear; **not Kokoro**, because no sudo means no espeak-ng. One voice at a time across tabs, by lease. The moderation-hit and failover proofs are still unrun. See §11.5. |
 | M6 — broadcast | **instrument built, soak unrun.** |
 
 ### The M0 result you should read first
@@ -238,6 +239,15 @@ claim I made, not one the data forced.
   better for the encoder — but the HUD is still plain DOM.
 - **The transcript-tailing loop is specced and unimplemented.** It is the only
   sub-second signal.
+- **No real microphone has been tested.** The record → transcribe → speak-back path is
+  verified by feeding synthesised speech back through it, and the browser pane available
+  here has no capture device — clicking MIC returns `no microphone: Permission denied`,
+  which proves only that the failure is graceful. The transcription quality figure that
+  IS earned is unflattering and worth repeating: *"Ask the orchestrator"* came back as
+  *"At the Orchistrader"*.
+- **The voice is not Kokoro and the spec still wants Kokoro.** §11 settled on it; no sudo
+  meant no espeak-ng meant no phonemiser. `mms-tts-eng` is what runs without a package
+  manager, and it is worse. This is a deferral, not a decision.
 - ~~**Nothing is committed.**~~ **`RAVIO/` is its own git repository** as of `c738a79`,
   and `RAVIO/` is in the parent's sub-repo ignore list like every other. No remote;
   nothing pushed. The vendored engine and sky are gitignored on purpose — one source of
@@ -258,6 +268,12 @@ cd RAVIO
 python3 tools/vendor.py          # copies three.module.js + backdrop.jpg, records provenance
 python3 bridge.py --once         # one pass, prints world.json + a probe block
 python3 bridge.py --port 8890    # serve the world at http://127.0.0.1:8890
+```
+
+Voice, in a second terminal — the road drives fine without it:
+
+```
+bash tools/voicebox.sh            # 127.0.0.1:17493, models load on first use
 ```
 
 Measurement, once it is running:

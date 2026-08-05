@@ -966,6 +966,89 @@ this repository and nothing else.
 **Do not build a plan that assumes ad revenue.** The policy also targets content
 "easily replicable at scale," which an auto-generated stream self-evidently is.
 
+### 11.5 The voice server — BUILT 2026-08-05, and it did not exist before
+
+`narrator.py` was written against jamiepine/voicebox's HTTP surface on 2026-08-04.
+**The server was never installed.** Nothing had ever listened on 17493 and `/voice.json`
+had reported `available: false` since the route was added — the client was talking to a
+port with nothing behind it, fail-soft, exactly as designed, and therefore silently.
+
+`tools/voicebox_server.py` + `tools/voicebox.sh` are the missing half, deliberately on
+the **same contract** so a real Voicebox install can replace it by listening on the same
+port with nothing in RAVIO changing.
+
+**The engines are a compromise and should be named as one.** No sudo was available, so
+espeak-ng could not be installed, which rules out every phonemiser-based engine —
+**including Kokoro, which is what this section actually wants.** What runs instead:
+
+| | |
+|---|---|
+| speak | `facebook/mms-tts-eng` — VITS, transformers-native, no phonemiser, ~145 MB, real-time on CPU |
+| hear | `openai/whisper-base.en` — ~145 MB, the smallest model that reliably takes a spoken sentence |
+
+Both under **`/usr/bin/python`**, not the asdf 3.13 that runs `bridge.py`: torch and
+transformers are installed for the system interpreter only, and getting this wrong
+produces a `ModuleNotFoundError` for a package that is plainly installed.
+
+`POST /listen` is an **addition** to the Voicebox contract, not part of it. A real
+Voicebox will 404 there and the cockpit treats that as *no ear*, not as an error — the
+same fail-soft rule as *no voice*.
+
+#### The read-back is a safety property, not a flourish
+
+Measured on the round trip: *"Ask the orchestrator what is blocking the substrate lane"*
+came back as **"At the Orchistrader what is blocking the substrate lane?"** That is the
+quality level, honestly stated. So the mic **speaks the transcript back and stops**, and
+sending stays a separate deliberate click. A transcription that becomes an instruction
+without a human hearing what it became is a way to dispatch work nobody asked for.
+
+#### ONE VOICE AT A TIME — the rule, and the two bugs that produced it
+
+Reported from a live run: several voices talking over each other. Two independent
+causes, either sufficient on its own.
+
+**Across tabs.** Every open page ran its own `narrate()` timer, and `/narration.json`
+**pops** a line rather than peeking. Three pages therefore spoke three *different*
+sentences simultaneously, and each was draining lines the others would now never say.
+Three live pages were confirmed in the soak log at the moment it was reported — §6.5's
+`sid` is what made that countable, which is the second time that field has paid for
+itself.
+
+**Within a tab.** `speak()` started an `<audio>` per call with no queue, the
+`speechSynthesis` fallback *queues* rather than replaces and could add a third, and the
+old code resolved when playback **started** rather than when it finished.
+
+The rule now:
+
+- **The lowest live `sid` narrates.** Deterministic, no negotiation to get wrong, and a
+  page that closes falls out of the peer set within six seconds.
+- **Only the narrator may FETCH**, not merely may speak. Muting the extra tabs without
+  this would have hidden the overlap and kept the data loss.
+- **Captions go everywhere**, relayed over the same channel. The caption is the
+  narration; only the voice is exclusive.
+- **One serial queue per page**, resolving on `ended`, with a 90 s guard — a promise that
+  never settles would wedge the stream into permanent silence.
+- **Ambient lines are dropped, not queued.** Reading five stale lines back to back is
+  worse than silence, which is the judgement §8 already made.
+- **Operator-facing speech outranks narration**, takes the floor, and hushes other pages.
+
+### 11.6 Talk to the BRIEFER, not to the board
+
+The cockpit's reply field pointed at `/api/chat` first and that was the wrong end of amp,
+for two reasons.
+
+It is the wrong *content*: `/api/chat` is everything the board did — every dispatch,
+ruling, note and question sorted by time. That is a feed, and reading a feed is not a
+conversation. The **briefing** is the conversation; the briefer has already read that
+feed and says what it means.
+
+It is also the wrong *consequence*: `do_chat_send` with no lane starts the
+**orchestrator**, which runs git and dispatches to lanes. Combined with a microphone,
+that is a spoken sentence one mishearing away from starting a worker. `/api/brief` is the
+route amp itself describes as the one where *"nothing here reaches the board, no lane
+hears it, and no work starts. The briefer reads and talks, and that is the whole of what
+this can do."* That is the correct correspondent for a voice interface.
+
 ---
 
 ## 12. Music
@@ -1398,6 +1481,51 @@ clicking them did nothing at all. Every open now carries a token. The lesson wor
 keeping: **capture what the POST actually returns rather than inferring from the UI.**
 Three layers of interface bug looked exactly like "amp is broken", and amp was correct
 throughout.
+
+### M2.6 — pull over and talk — **DONE 2026-08-05**
+
+The road is built to be read at 90 px through an encoder at speed, which is why a sign
+carries a headline and nothing else. Everything under that headline — the path, the
+digest, the assessment prose — has nowhere to go on a passing plate. So **the road is
+clickable**, and clicking it stops the world and stands it up.
+
+- **The reading phase.** Raycast picks the sign you clicked, or the milepost you are
+  standing on if you clicked the tarmac. The panel rises and un-tilts, the ship holds
+  station, the eye levels off, and the same row is re-rendered as a page. Nothing new is
+  fetched — the row was already in `journal`, unread. It prints every field the row
+  **has** and no field it does not: a pane printing `evidence: —` for a row with no
+  evidence is inventing a measurement to fill a layout, which is invariant 6 in a
+  different costume.
+- **The briefing under it**, with a field to answer in and a mic beside it. See §11.6 for
+  why that field talks to the briefer and not to the board.
+- **The wheel scrubs**, feeding the same velocity the held PageUp/PageDown feed, as an
+  impulse rather than a position jump, so the damping already there carries it to a stop.
+  Calibrated against the road rather than against feel: measured 0.6 mileposts per notch
+  at the first constant and tuned to **1.2**, because one milepost is one sign and
+  "scroll to the next sign" is what a hand is trying to do.
+
+**Proof, live:** two adjacent signs picked as mileposts 367 and 368, road centre picked
+the ship's own 366, sky picked nothing; `drive` advanced **7.35 flying, 0.113 reading,
+6.71 on resume**; a line sent from the cockpit reached the briefer and its answer came
+back into the pane 15 s later.
+
+**Three defects found by building it**, all in code that had been working:
+
+1. **`ribbons` held `{g, x0, x1, yLift}` — the mesh was built inline and dropped on the
+   floor.** Enough to rewrite the conveyor every frame, and not enough to raycast:
+   clicking the road handed three.js a plain object and threw inside `intersectObject`.
+2. **A conveyor's cached bounding sphere is stale by construction.** Positions are
+   rewritten in place every frame while three.js caches the sphere from where the road
+   was when first drawn, so the raycast misses the road entirely once it has scrolled.
+   Null it before picking.
+3. **`#dashcv` is `inset:0` with `pointer-events:auto` at z-index 6**, so it covers the
+   whole viewport and **`#gl` never receives a click at all.** Scene picking has to live
+   in the dashboard handler's no-hit fall-through. The first version attached to `#gl`
+   and did nothing.
+
+`window.__pick(x, y)` and `window.__voice()` are the debug surfaces for all of this, in
+the same spirit as `__ravio()` — a headless pane cannot be screenshotted, so the world
+has to be able to answer questions about itself.
 
 ### M3 — exits and altitude (1 week)
 Path-indexed centreline (§6.4). Ramps become geometry. Altitude = rung. Advance-warning
