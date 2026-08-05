@@ -673,6 +673,54 @@ class World:
 # loops
 # =========================================================================
 
+def _flat(v, n=200):
+    """A value as one line, without pretending a structure is prose."""
+    if isinstance(v, (list, tuple)):
+        return clip(" · ".join(_flat(x, 60) for x in v[:6]), n)
+    if isinstance(v, dict):
+        return clip(" · ".join("%s %s" % (k, _flat(x, 40))
+                               for k, x in list(v.items())[:6]), n)
+    return clip(str(v), n)
+
+
+def _text(v, n=400):
+    """Prose out of a field that may be prose or may be a record.
+
+    amp's direction fields are {title, body} rather than strings, and a panel
+    that renders one of those with str() shows `[object Object]` -- which is
+    what the first pass did.
+    """
+    if isinstance(v, dict):
+        for k in ("body", "text", "summary", "why", "title"):
+            if isinstance(v.get(k), str) and v[k].strip():
+                return clip(v[k].strip(), n)
+    if isinstance(v, str):
+        return clip(v, n)
+    return _flat(v, n)
+
+
+def _first_text(row):
+    """The most title-ish field a record has, without guessing a schema."""
+    if not isinstance(row, dict):
+        return _flat(row)
+    for k in ("objective", "title", "text", "claim", "what", "name",
+              "summary", "id"):
+        if row.get(k):
+            return str(row[k])
+    return _flat(row)
+
+
+def _sub(row):
+    if not isinstance(row, dict):
+        return None
+    bits = []
+    for k in ("state", "status", "rung", "ladder", "verdict", "at", "lane",
+              "kind", "drifted", "broken"):
+        if row.get(k) not in (None, "", False):
+            bits.append("%s %s" % (k, _flat(row[k], 40)))
+    return " · ".join(bits[:4]) or None
+
+
 class SoakLog:
     """Renderer telemetry, appended one JSON object per line.
 
@@ -721,6 +769,181 @@ class Bridge:
         self.span = span
         self.stop = threading.Event()
         self.last_actions = []
+
+    # ---- the inspector ---------------------------------------------------
+    # A rating on the dash is one number and one sentence. Behind each one amp
+    # holds the records that PRODUCED the number, and the controls that could
+    # move it -- and until now the cockpit showed neither, so a dark tube said
+    # "unrecorded" and left you with nowhere to go.
+    #
+    # The mapping from a rating to its evidence lives HERE rather than in the
+    # page, for the same reason the flow list is never hand-maintained: it is a
+    # claim about amp's own shape, and claims about amp belong on the side that
+    # can be run without a browser (`--once` prints it).
+    #
+    # Nothing in here invents a number. Every fact is either amp's own field or
+    # a count of amp's own rows; when a route returns nothing the section says
+    # so rather than rendering an encouraging zero -- invariant 6, in a panel.
+
+    #  rating   -> (route template, payload key, which action ids can move it)
+    RATINGS = {
+        "direction": ("/api/direction?lane=%s", "direction",
+                      ("explore", "case", "adopt", "open-direction")),
+        "spec":      ("/api/spec?lane=%s", "spec",
+                      ("spec-auto", "spec-draft", "open-specs")),
+        "goals":     (None, None, ("open-goals", "open-dispatch")),
+        "workers":   (None, None, ("open-dispatch", "open-diff")),
+        "evidence":  ("/api/rulings?lane=%s", "rulings",
+                      ("open-prs", "open-publish", "open-diff")),
+        "standing":  ("/api/obligations?lane=%s", "obligations", ()),
+        "settled":   ("/api/findings", "findings", ()),
+    }
+
+    def _amp(self, route):
+        base = self.amp._probe()
+        if not base:
+            return None
+        return self.amp._get(base + route)
+
+    def _lane_row(self, lane):
+        for row in (self.world.payload(span=1).get("lanes") or []):
+            if row.get("name") == lane:
+                return row
+        return {}
+
+    def _actions(self, lane, want=()):
+        """amp's own published controls, split into what fires and what does not.
+
+        An action with no `post` is a console NAVIGATION -- the console can open
+        that page, the cockpit cannot fire it. Marking them rather than hiding
+        them matters: they are the answer to "where do I go next", and a panel
+        that silently dropped half the controls would read as amp offering less
+        than it does.
+        """
+        flow = (self.amp.flow(lane) or {}).get("flow") or {}
+        out = []
+        for step in (flow.get("flow") or []):
+            if not isinstance(step, dict):
+                continue
+            for a in (step.get("actions") or []):
+                if not isinstance(a, dict):
+                    continue
+                out.append({"id": a.get("id"), "label": a.get("label"),
+                            "why": a.get("why"), "post": a.get("post"),
+                            "body": a.get("body"), "stage": step.get("stage"),
+                            "fires": bool(a.get("post")),
+                            "relevant": a.get("id") in want})
+        self.last_actions = [a for a in out if a.get("post")]
+        return out
+
+    def inspect(self, kind, name, lane):
+        out = {"kind": kind, "name": name, "lane": lane,
+               "facts": [], "records": [], "actions": [], "note": None}
+        if not lane:
+            out["note"] = "no lane is selected"
+            return out
+
+        if kind == "rating":
+            spec = self.RATINGS.get(name)
+            if not spec:
+                out["note"] = "no such rating"
+                return out
+            route, key, want = spec
+            row = self._lane_row(lane)
+            g = ((row.get("gauges") or {}).get(name)) or {}
+            out["title"] = name
+            out["subtitle"] = lane
+            out["why"] = g.get("why")
+            out["facts"] = [
+                {"k": "reading", "v": "unrecorded" if g.get("value") is None
+                                       else "%.2f" % g["value"]},
+                {"k": "redline", "v": "none" if g.get("bar") is None
+                                       else "%.2f" % g["bar"]},
+                {"k": "samples", "v": g.get("n")},
+                {"k": "rung", "v": row.get("rung") or "unrecorded"},
+            ]
+            out["records"] = self._records(name, route, key, lane)
+            out["actions"] = self._actions(lane, want)
+            return out
+
+        if kind == "lane":
+            row = self._lane_row(lane)
+            d = (self._amp("/api/direction?lane=%s" % urllib.parse.quote(lane))
+                 or {}).get("direction") or {}
+            out["title"] = lane
+            out["subtitle"] = row.get("workspace") or ""
+            out["why"] = _text(d.get("thesis"))
+            out["facts"] = [
+                {"k": "rung", "v": row.get("rung") or "unrecorded"},
+                {"k": "stage", "v": row.get("stage")},
+                {"k": "running", "v": "yes" if row.get("running") else "no"},
+                {"k": "ladder", "v": _text(d.get("ladder"), 160)},
+            ]
+            for f in ("values", "owed"):
+                if d.get(f):
+                    out["facts"].append({"k": f, "v": _text(d[f], 160)})
+            # every rating, so the sign is a way IN to all seven rather than a
+            # dead end that only repeats the billboard
+            for rname, g in (row.get("gauges") or {}).items():
+                if not isinstance(g, dict):
+                    continue
+                out["records"].append({
+                    "title": rname,
+                    "sub": "unrecorded" if g.get("value") is None
+                           else "%.2f against %s" % (
+                               g["value"], "no bar" if g.get("bar") is None
+                               else "%.2f" % g["bar"]),
+                    "meta": g.get("why"), "rating": rname})
+            out["actions"] = self._actions(lane)
+            return out
+
+        out["note"] = "no such view"
+        return out
+
+    def _records(self, name, route, key, lane):
+        """The rows behind one rating. Empty is a result, not a failure."""
+        if name == "goals":
+            st = self._amp("/api/state") or {}
+            rows = [g for g in (st.get("goals") or []) if g.get("lane") == lane]
+            return [{"title": clip(g.get("objective") or g.get("id"), 150),
+                     "sub": "%s · %s/%s tasks · %s round(s)" % (
+                         g.get("state"), g.get("tasks_done"),
+                         g.get("tasks_total"), g.get("rounds")),
+                     "meta": g.get("stopped_why") or g.get("dod")} for g in rows]
+        if name == "workers":
+            st = self._amp("/api/state") or {}
+            row = next((l for l in (st.get("lanes") or [])
+                        if l.get("name") == lane), {})
+            tasks = row.get("tasks") or []
+            if not tasks:
+                return []
+            return [{"title": clip(t.get("prompt") or t.get("task_id"), 150),
+                     "sub": "%s · %s" % (t.get("backend"), t.get("model")),
+                     "meta": t.get("state") or t.get("finished_at")} for t in tasks]
+        if not route:
+            return []
+        data = self._amp(route % urllib.parse.quote(lane)
+                         if "%s" in route else route) or {}
+        body = data.get(key)
+        if isinstance(body, list):
+            return [{"title": clip(_first_text(r), 150),
+                     "sub": _sub(r), "meta": None} for r in body]
+        if isinstance(body, dict):
+            # A dict payload is a record set of its own: show the fields that
+            # carry text or counts, and skip the ones that carry structure.
+            out = []
+            for k, v in body.items():
+                if v in (None, "", [], {}):
+                    continue
+                # A {title, body} field names itself; do not label it with the
+                # dictionary key and then repeat the title inside the value.
+                if isinstance(v, dict) and v.get("title"):
+                    out.append({"title": str(v["title"]), "sub": _text(v),
+                                "meta": k})
+                else:
+                    out.append({"title": k, "sub": _flat(v), "meta": None})
+            return out
+        return []
 
     def tick_narrate(self):
         """Feed the narrator facts (§11.1), never the rendering."""
@@ -968,6 +1191,14 @@ def make_handler(bridge):
                 view = bridge.narrator.view()
                 view["next"] = u.as_dict() if u else None
                 return self._send(200, json.dumps(view), "application/json")
+            if path == "/inspect.json":
+                q = urllib.parse.parse_qs(
+                    self.path.split("?")[1] if "?" in self.path else "")
+                return self._send(200, json.dumps(bridge.inspect(
+                    (q.get("kind") or ["lane"])[0],
+                    (q.get("name") or [""])[0],
+                    (q.get("lane") or [""])[0] or bridge.world.current_lane,
+                )), "application/json")
             if path == "/favicon.ico":
                 # The browser asks for this unprompted on every load, and a 404
                 # for it is a red line in the console that is not a fault. The

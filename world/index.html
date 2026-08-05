@@ -174,6 +174,36 @@
      block never won -- same specificity, earlier in the file -- so the briefing
      could not take the slack and 113px of the panel sat empty below the reply
      box. Fixed at the source rather than by piling on another override. */
+  /* An inspector is mostly body: facts, the records behind them, and the
+     controls. The briefing stays, smaller, because it is still where you
+     answer -- but it is no longer the main event on these views. */
+  #readbox.inspect #readbody { max-height:none; flex:1 1 auto; }
+  #readbox.inspect #readchat { flex:0 1 26%; }
+  #readbody .why { font:400 13px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
+                   border-left:2px solid rgba(242,193,78,.55); padding-left:10px;
+                   margin:0 0 11px; white-space:pre-wrap; }
+  #readbody .sec { font:700 10px Arial; letter-spacing:.15em; color:#ffb84d;
+                   text-transform:uppercase; margin:14px 0 7px; }
+  #readbody .rec { border-top:1px solid rgba(127,138,166,.16); padding:7px 0; }
+  #readbody .rec.go { cursor:pointer; }
+  #readbody .rec.go:hover { background:rgba(45,226,230,.07); }
+  #readbody .rt { font:600 13px/1.4 Inter,Helvetica,Arial; color:#f3ead4; }
+  #readbody .rs { font:400 11px/1.45 ui-monospace,Menlo,monospace; color:#2DE2E6;
+                  margin-top:2px; }
+  #readbody .rm { font:400 11px/1.45 Inter,Helvetica,Arial; color:#7f8aa6;
+                  margin-top:2px; }
+  #readbody .acts { display:flex; flex-wrap:wrap; gap:6px; }
+  .act { cursor:pointer; border-radius:6px; padding:6px 10px;
+         font:700 11px Arial; letter-spacing:.04em;
+         border:1px solid rgba(127,138,166,.42);
+         background:rgba(11,16,32,.9); color:#cfd6ea; }
+  .act:hover { border-color:#2DE2E6; color:#2DE2E6; }
+  /* Fires vs navigates, told apart on sight: a control that acts on the world
+     must not look like a link to a page about it. */
+  .act.hot { border-color:rgba(45,226,230,.75); color:#2DE2E6;
+             background:rgba(45,226,230,.10); }
+  .act.nav { border-style:dashed; color:#9aa2bd; }
+
   #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
               flex:1 1 auto; min-height:0; overflow:auto; padding:12px 20px; }
   #readchat .cm { font:400 14px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
@@ -887,7 +917,7 @@ addEventListener('keydown', e => {
   if (k >= '1' && k <= '7') {
     const names = Object.keys(gaugesFor(cockpit.lane));
     const t = names[Number(k) - 1];
-    cockpit.tube = (cockpit.tube === t) ? null : t; queueSave();
+    if (t) { cockpit.tube = t; queueSave(); openInspect('rating', t); }
   }
   // PageUp/PageDown are HELD, not tapped: they feed the same acceleration model
   // the flight controls use, so scrubbing the journal feels like flying rather
@@ -1038,6 +1068,7 @@ window.__tuneRead = (a, z0, z1, hz, d) => {
                                    (i < 2 ? READ_Z0 : READ_Z1)));
   return [READ_ANGLE, READ_Z0, READ_Z1, HINGE_Z, READ_DIST];
 };
+window.__inspect = (kind, name, lane) => openInspect(kind, name, lane);
 window.__read = () => ({
   reading, pitch: +readPitch.toFixed(3), rect: readRect(),
   hinge: +roadHinge.rotation.x.toFixed(3), view: [lastW, lastH],
@@ -1407,8 +1438,143 @@ function readTitle(row, m) {
   return row.headline || (row.kind + ' · ' + m);
 }
 
+// ---- the inspector --------------------------------------------------------
+// Every click target on the dash used to be a toggle. A tube lit a number, the
+// evidence gauge did nothing at all, and an advertisement sign -- which is a
+// LANE's authored direction, the most actionable object in the world -- opened
+// the same milepost page as a config write.
+//
+// They all open the same standing road now, with a different view on it. The
+// rating -> evidence mapping is the bridge's (`/inspect.json`), because it is a
+// claim about amp's shape and belongs where it can be run without a browser.
+// This side only renders, and does three things with what it gets:
+//
+//   facts    amp's own fields, never a computed one
+//   records  the rows that PRODUCED the number, or an explicit "none"
+//   actions  amp's own published controls -- the ones with a `post` fire
+//            through /act, the ones without are console pages and say so
+let inspectToken = 0;
+
+async function openInspect(kind, name, lane) {
+  const token = ++inspectToken;
+  reading = 'inspect:' + kind + ':' + (name || '');
+  const box = document.getElementById('readbox');
+  box.classList.add('inspect');
+  document.getElementById('readm').textContent = name || kind;
+  document.getElementById('readk').textContent = kind;
+  document.getElementById('readat').textContent = 'reading…';
+  const body = document.getElementById('readbody');
+  body.innerHTML = '';
+  loadReadChat();
+  setTimeout(() => document.getElementById('saybox').focus(), 360);
+
+  let d;
+  try {
+    const q = new URLSearchParams({ kind, name: name || '',
+                                    lane: lane || cockpit.lane || '' });
+    d = await (await fetch('inspect.json?' + q, { cache: 'no-store' })).json();
+  } catch (e) {
+    document.getElementById('readat').textContent = 'the bridge did not answer';
+    return;
+  }
+  // A slower open that resolved after a newer one must not write. Same token
+  // discipline as the picker, and for the same reason it was needed there.
+  if (token !== inspectToken) return;
+
+  document.getElementById('readm').textContent = d.title || name || kind;
+  document.getElementById('readk').textContent =
+    (d.subtitle ? d.subtitle + ' · ' : '') + kind;
+  document.getElementById('readat').textContent = d.lane || '';
+
+  if (d.why) {
+    const h = document.createElement('div');
+    h.className = 'why';
+    h.textContent = d.why;
+    body.appendChild(h);
+  }
+  if ((d.facts || []).length) {
+    const dl = document.createElement('dl');
+    for (const f of d.facts) {
+      if (f.v === null || f.v === undefined || f.v === '') continue;
+      const el = document.createElement('div'); el.className = 'f';
+      const b = document.createElement('b'); b.textContent = f.k;
+      const sp = document.createElement('span');
+      sp.textContent = String(f.v); sp.title = String(f.v);
+      el.appendChild(b); el.appendChild(sp); dl.appendChild(el);
+    }
+    body.appendChild(dl);
+  }
+
+  const recs = d.records || [];
+  const hd = document.createElement('div');
+  hd.className = 'sec';
+  // "none" is a RESULT here. A rating reading `unrecorded` with an empty record
+  // list is amp saying nothing has happened yet, and printing that plainly is
+  // invariant 6 carried into the panel.
+  hd.textContent = recs.length ? recs.length + ' record' + (recs.length === 1 ? '' : 's')
+                               : 'no records behind this yet';
+  body.appendChild(hd);
+  for (const r of recs) {
+    const el = document.createElement('div');
+    el.className = 'rec' + (r.rating ? ' go' : '');
+    const t = document.createElement('div'); t.className = 'rt';
+    t.textContent = r.title || '';
+    el.appendChild(t);
+    if (r.sub) { const s = document.createElement('div'); s.className = 'rs';
+                 s.textContent = r.sub; el.appendChild(s); }
+    if (r.meta) { const m = document.createElement('div'); m.className = 'rm';
+                  m.textContent = r.meta; el.appendChild(m); }
+    if (r.rating) el.onclick = () => openInspect('rating', r.rating, d.lane);
+    body.appendChild(el);
+  }
+
+  const acts = d.actions || [];
+  if (acts.length) {
+    const sh = document.createElement('div');
+    sh.className = 'sec';
+    sh.textContent = 'controls · ' + acts.filter(a => a.fires).length
+                     + ' of ' + acts.length + ' can be fired from here';
+    body.appendChild(sh);
+    const wrap = document.createElement('div'); wrap.className = 'acts';
+    // The ones amp says are relevant to THIS rating first; the rest still
+    // shown, because hiding them would misreport what amp is offering.
+    acts.sort((a, b) => (b.relevant ? 1 : 0) - (a.relevant ? 1 : 0));
+    for (const a of acts) {
+      const b = document.createElement('button');
+      b.className = 'act' + (a.relevant ? ' hot' : '') + (a.fires ? '' : ' nav');
+      b.textContent = a.label || a.id;
+      b.title = (a.why || '') + (a.fires ? '' : '  (console page — opens on the TV)');
+      b.onclick = () => a.fires ? fireAction(a) : openConsole(a);
+      wrap.appendChild(b);
+    }
+    body.appendChild(wrap);
+  }
+}
+
+async function fireAction(a) {
+  note('firing ' + (a.label || a.id) + '…');
+  try {
+    const r = await fetch('act', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ post: a.post, body: a.body || {}, label: a.label }) });
+    const d = await r.json();
+    note(d.ok ? 'fired · ' + (a.label || a.id) + ' — it comes back down the road as a sign'
+              : 'refused: ' + (d.error || r.status));
+  } catch (e) { note('could not reach the bridge: ' + e.message); }
+}
+
+// An action with no `post` is a console PAGE, so put the console on the TV
+// rather than pretending the control does not exist.
+function openConsole(a) {
+  cockpit.tv = { id: 'console', label: a.label || 'the console', url: '/console' };
+  cockpit.lookTarget = 1;
+  queueSave();
+  note('opened the console on the screen — look down (V) to use it');
+}
+
 function openReading(m) {
   reading = m;
+  document.getElementById('readbox').classList.remove('inspect');
   const row = journal.get(m) || null;
   document.getElementById('readm').textContent = '№ ' + m;
   document.getElementById('readk').textContent =
@@ -2106,12 +2272,27 @@ dashCanvas.addEventListener('click', ev => {
     // Nothing on the dashboard: the click was meant for the world behind it.
     if (reading === null) {
       const m = pickAt(ev.clientX, ev.clientY);
-      if (m !== null) openReading(m);
+      if (m === null) return;
+      // An ADVERTISEMENT sign carries the lane's authored direction, not a
+      // change -- §7. Opening the milepost for it showed "nothing recorded
+      // here", which is true and useless. The lane is what the sign is about.
+      const row = journal.get(m);
+      if (!row || row.kind === 'quiet') openInspect('lane');
+      else openReading(m);
     }
     return;
   }
   if (hit.kind === 'tube') {
-    cockpit.tube = (cockpit.tube === hit.name) ? null : hit.name; queueSave();
+    // Still lights the tube on the monitor -- that readout is the glance
+    // version and worth keeping -- but a click now also opens what is behind
+    // the number, which is the part that was missing.
+    cockpit.tube = hit.name; queueSave();
+    openInspect('rating', hit.name);
+  } else if (hit.kind === 'gauge') {
+    if (hit.name === 'evidence') openInspect('rating', 'evidence');
+    else { cockpit.tube = null; openInspect('lane'); }
+  } else if (hit.kind === 'screens') {
+    openInspect('lane');
   } else if (hit.kind === 'row') {
     cockpit.sel = hit.index;
     fireSelected();

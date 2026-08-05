@@ -499,6 +499,18 @@ export function hitTest(px, py, W, H, st) {
     }
   }
 
+  // The two round gauges. EVIDENCE was drawn at 176,892 r122 and had no hit
+  // region at all -- the most loaded number on the dash and nothing happened
+  // when you clicked it. DRIVE is the same instrument for speed and backlog.
+  for (const [gx, gy, kind] of [[176, 892, 'evidence'], [1744, 892, 'drive']]) {
+    if (Math.hypot(x - gx, y - gy) <= 132) return { kind: 'gauge', name: kind };
+  }
+
+  // The bezel around the monitor while a page is up. The iframe itself takes
+  // its own clicks; this is the frame around it, which is the only part of the
+  // screen the cockpit still owns.
+  if (st.tv && y > 712) return { kind: 'screens' };
+
   // the dash face itself toggles the lean, so the cockpit is reachable by mouse
   if (y > 712 && !st.tv) return { kind: 'lookToggle' };
   return null;
