@@ -124,24 +124,22 @@
 
      The panel does not replace the scene, it sits over it dimmed -- you are
      still on the road, you have just pulled over. */
+  /* #read is a click-catcher only. The panel is NOT centred in it and NOT
+     animated by CSS -- placeRead() measures the standing road's projected
+     rectangle every frame and writes left/top/width/height, the same way #tv
+     is pinned to the monitor. CSS easing here would fight the geometry and
+     the page would slide off the surface it is written on. */
   #read { position:fixed; inset:0; z-index:12; display:none;
-          background:linear-gradient(180deg, rgba(3,4,10,.72), rgba(3,4,10,.94));
-          backdrop-filter:blur(2.5px);
+          background:rgba(3,4,10,.45);
           font-family:Inter,Helvetica,Arial,sans-serif; }
-  #read.on { display:flex; }
-  #readbox { margin:auto; width:min(980px,92vw); max-height:88vh;
-             display:flex; flex-direction:column; gap:0;
-             background:#070b16; border:1px solid rgba(45,226,230,.34);
-             border-radius:14px; overflow:hidden;
-             box-shadow:0 30px 90px rgba(0,0,0,.7);
-             /* stands UP: the panel rises and un-tilts as it arrives, which is
-                the whole visual argument for calling this a phase change */
-             transform:translateY(26px) rotateX(9deg); opacity:0;
-             transform-origin:50% 100%;
-             transition:transform .34s cubic-bezier(.2,.9,.25,1), opacity .28s; }
-  #read.on #readbox { transform:none; opacity:1; }
+  #read.on { display:block; }
+  #readbox { position:fixed; display:none; flex-direction:column;
+             background:rgba(7,11,22,.93); border:1px solid rgba(45,226,230,.34);
+             border-radius:10px; overflow:hidden; opacity:0;
+             box-shadow:0 20px 70px rgba(0,0,0,.75),
+                        0 0 0 1px rgba(45,226,230,.10) inset; }
 
-  #readhd { display:flex; align-items:baseline; gap:14px; padding:15px 20px 13px;
+  #readhd { flex:0 0 auto; display:flex; align-items:baseline; gap:14px; padding:15px 20px 13px;
             border-bottom:1px solid rgba(45,226,230,.2); background:#050813; }
   #readhd .m  { font:800 26px "Arial Black",Arial; color:#2DE2E6;
                 letter-spacing:.5px; }
@@ -151,7 +149,11 @@
   #readx { cursor:pointer; font:700 15px Arial; color:#7f8aa6; padding:0 4px; }
   #readx:hover { color:#FF5DA2; }
 
-  #readbody { padding:18px 20px; overflow:auto; }
+  /* The panel is only as tall as the road it is written on, so the body takes
+     what is left and scrolls. `min-height:0` is load-bearing: without it a
+     flex child refuses to shrink below its content and the panel grows past
+     the surface instead of scrolling inside it. */
+  #readbody { padding:16px 20px; overflow:auto; flex:1 1 auto; min-height:0; }
   #readbody h2 { margin:0 0 12px; font:700 21px/1.35 Inter,Helvetica,Arial;
                  color:#f3ead4; letter-spacing:0; }
   #readbody dl { margin:0; display:grid; grid-template-columns:auto 1fr;
@@ -160,7 +162,7 @@
   #readbody dd { margin:0; color:#cfd6ea; word-break:break-all; }
 
   #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
-              max-height:31vh; overflow:auto; padding:12px 20px; }
+              flex:0 1 38%; min-height:0; overflow:auto; padding:12px 20px; }
   #readchat .cm { font:400 14px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
                   margin:0 0 10px; padding-left:11px;
                   border-left:2px solid rgba(127,138,166,.4); }
@@ -169,7 +171,7 @@
   #readchat .cm b { font:700 10px Arial; letter-spacing:1.4px; color:#7f8aa6;
                     display:block; text-transform:uppercase; margin-bottom:2px; }
 
-  #readsay { display:flex; gap:9px; padding:13px 20px 16px; align-items:flex-end;
+  #readsay { flex:0 0 auto; display:flex; gap:9px; padding:13px 20px 16px; align-items:flex-end;
              border-top:1px solid rgba(45,226,230,.2); background:#050813; }
   #saybox { flex:1; resize:none; min-height:44px; max-height:150px;
             background:#0b1020; color:#f3ead4; border-radius:9px;
@@ -305,10 +307,35 @@ function resize() {
 addEventListener('resize', resize); resize();
 setInterval(resize, 1000);
 
+// --- the hinge --------------------------------------------------------------
+// The road is the reading surface. Click it and it swings up in front of the
+// cockpit like a drawbridge, until the tarmac that was receding to a vanishing
+// point is an upright wall facing the pilot.
+//
+// Two nested groups, and the nesting is the whole trick. `roadWorld` cancels
+// the hinge's offset, so every vertex can go on being written in the world
+// coordinates the conveyor already computes -- updateRibbons() and crawl.update()
+// do not know this exists. `roadHinge` then rotates all of it about a line
+// across the road just ahead of the ship.
+//
+// Pinning the panel to the surface rather than floating it over the scene is
+// the same move #tv already makes against the monitor rect: the content is
+// glued to something that is actually there, so the geometry and the DOM
+// cannot disagree about where the surface is.
+let HINGE_Z = -70;                 // where the road folds, just ahead of the eye
+let READ_ANGLE = 1.15;             // radians at full upright (~66 deg)
+let READ_DIST = 170;               // how close the ship comes to the standing wall
+const roadHinge = new THREE.Group();
+const roadWorld = new THREE.Group();
+roadHinge.position.z = HINGE_Z;
+roadWorld.position.z = -HINGE_Z;
+roadHinge.add(roadWorld);
+scene.add(roadHinge);
+
 const starLayers = makeStars(scene);
 const planets = makePlanets(scene);
 const updateWarp = makeWarp(scene);
-const crawl = makeCrawl(scene);
+const crawl = makeCrawl(roadWorld);
 
 // --- world feed ------------------------------------------------------------
 let world = null;
@@ -448,7 +475,7 @@ function makeRibbon(color, x0, x1, yLift, opacity) {
   const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
     color, transparent: opacity < 1, opacity,
     side: THREE.DoubleSide, fog: true, depthWrite: opacity >= 1 }));
-  scene.add(mesh);
+  roadWorld.add(mesh);              // rides the hinge; see HINGE_Z above
   ribbons.push({ mesh, g, x0, x1, yLift });
 }
 const Z0 = 60, Z1 = -(L + 600);
@@ -478,7 +505,7 @@ const dashMat = new THREE.MeshBasicMaterial({ color: 0xffd47a });
 for (let i = 0; i < DASHN; i++) {
   const d = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 30), dashMat);
   d.rotation.x = -Math.PI / 2;
-  scene.add(d); dashes.push(d);
+  roadWorld.add(d); dashes.push(d);
 }
 
 // --- floating signs --------------------------------------------------------
@@ -879,6 +906,64 @@ setInterval(() => soakSample(null), SOAK_MS);
 window.__soak = () => ({ n: soakN, last: soakLast, pending: soakWin.length });
 window.__soakNow = () => soakSample('manual');
 
+// --- the reading surface ----------------------------------------------------
+// A rectangle of actual road. Once the hinge has swung it up, these four
+// corners are where the page goes -- projected to screen and handed to the DOM,
+// exactly the way tvRect() hands the monitor's rectangle to the iframe.
+//
+// The band is mid-road, not near-road: the first few metres pass under the nose
+// and end up behind the camera when the hinge closes -- the first attempt used
+// z -90..-430 and the near edge projected to y=1138 in a 720px view.
+//
+// ALL FOUR NUMBERS BELOW WERE SWEPT, NOT CHOSEN. `__tuneRead()` walks angle,
+// band length and dolly distance while `__read().rect` reports what each one
+// actually projects to, which is the only way to tune a surface in a pane that
+// cannot be screenshotted. This combination measures 803x657 in a 1280x720
+// view. It will never be full-bleed: a road is a strip 180 units wide, so
+// standing it up gives a panel of roughly that proportion and no amount of
+// tuning changes the shape of the thing.
+let READ_Z0 = -300, READ_Z1 = -500;
+const _corners = [[-1, READ_Z0], [1, READ_Z0], [1, READ_Z1], [-1, READ_Z1]]
+  .map(([sx, z]) => new THREE.Vector3(sx * CORRIDOR_HALF, 0, z));
+const _p = new THREE.Vector3();
+const _rc = new THREE.Vector3();
+
+function readCentre() {
+  // World-space middle of the standing surface. Uses matrixWorld, so it is
+  // only meaningful after the hinge has been posed for this frame.
+  _rc.set(0, 0, (READ_Z0 + READ_Z1) / 2);
+  roadWorld.localToWorld(_rc);
+  return _rc;
+}
+
+window.__tuneRead = (a, z0, z1, hz, d) => {
+  if (d) READ_DIST = d;
+  if (a) READ_ANGLE = a; if (z0) READ_Z0 = z0; if (z1) READ_Z1 = z1;
+  if (hz) { HINGE_Z = hz; roadHinge.position.z = hz; roadWorld.position.z = -hz; }
+  _corners.forEach((v, i) => v.set((i === 1 || i === 2 ? 1 : -1) * CORRIDOR_HALF, 0,
+                                   (i < 2 ? READ_Z0 : READ_Z1)));
+  return [READ_ANGLE, READ_Z0, READ_Z1, HINGE_Z, READ_DIST];
+};
+window.__read = () => ({
+  reading, pitch: +readPitch.toFixed(3), rect: readRect(),
+  hinge: +roadHinge.rotation.x.toFixed(3), view: [lastW, lastH],
+  cam: [camera.position.x, camera.position.y, camera.position.z].map(n => +n.toFixed(1)),
+  dist: READ_DIST, angle: READ_ANGLE, band: [READ_Z0, READ_Z1],
+});
+
+function readRect() {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const c of _corners) {
+    _p.copy(c);
+    roadWorld.localToWorld(_p);
+    _p.project(camera);
+    const x = (_p.x * 0.5 + 0.5) * lastW, y = (-_p.y * 0.5 + 0.5) * lastH;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
 // --- frame -----------------------------------------------------------------
 let drive = 0, frames = 0;
 let last = performance.now(), lastTick = last;
@@ -948,11 +1033,48 @@ function frame(now) {
     l.pts.rotation.z = drive * l.spin * 0.25;
   }
 
-  camera.position.set(ship.x, 46 + ship.y, 40);
+  // THE HINGE. The road folds up about a line just ahead of the ship, so the
+  // surface that was receding becomes a surface you are facing.
+  roadHinge.rotation.x = READ_ANGLE * readPitch;
+
+  // The signs are beside the road, not on it, so they do not ride the hinge --
+  // they fade instead. Leaving them hanging in front of a wall of text is the
+  // one arrangement that reads as a bug rather than as a transition.
+  const wantClear = readPitch > 0.002;
+  for (const b of boards) {
+    const pm = b.grp.children[1].material, gm = b.grp.children[0].material;
+    if (pm.transparent !== wantClear) { pm.transparent = wantClear; pm.needsUpdate = true; }
+    pm.opacity = 1 - readPitch;
+    gm.opacity = 0.13 * (1 - readPitch);
+    b.grp.visible = readPitch < 0.995;
+  }
+
+  // The ship closes on the surface as the road folds. Without this the wall is
+  // honest but tiny: the road is 180 units wide and standing it up 300 units
+  // out makes a panel less than half the frame across. Measured at 582x343 in
+  // a 1280x720 view before the dolly, 1046x606 after -- the geometry did not
+  // change, the distance to it did.
+  let camY = 46 + ship.y, camZ = 40;
+  if (readPitch > 0.001) {
+    readCentre();
+    camY += (_rc.y - camY) * readPitch;
+    camZ += ((_rc.z + READ_DIST) - camZ) * readPitch;
+  }
+  camera.position.set(ship.x, camY, camZ);
   camera.rotation.z = ship.roll;
-  camera.lookAt(corridorX(L*0.30) + ship.x*0.25,
-                corridorY(L*0.30) + 6 + ship.y*0.35 - cockpit.look * 190,
-                -L*0.30 + cockpit.look * L*0.22);
+  // Flying, the eye looks down the road. Reading, it looks AT the standing
+  // surface -- eased to the same measured centre the DOM panel is pinned to,
+  // so the panel and the thing it is glued to arrive together.
+  let tx = corridorX(L*0.30) + ship.x*0.25,
+      ty = corridorY(L*0.30) + 6 + ship.y*0.35 - cockpit.look * 190,
+      tz = -L*0.30 + cockpit.look * L*0.22;
+  if (readPitch > 0.001) {
+    readCentre();
+    tx += (_rc.x - tx) * readPitch;
+    ty += (_rc.y - ty) * readPitch;
+    tz += (_rc.z - tz) * readPitch;
+  }
+  camera.lookAt(tx, ty, tz);
   camera.rotation.z = ship.roll;            // lookAt clears roll; reapply
 
   // looking down tilts the eye toward the console; reading overrides it and
@@ -961,6 +1083,8 @@ function frame(now) {
                   * Math.min(1, dt * 4);
 
   renderer.render(scene, camera);
+
+  placeRead();
 
   const dc = document.getElementById('dashcv');
   const dctx = dc.getContext('2d');
@@ -996,6 +1120,42 @@ setInterval(() => {
   const now = performance.now();
   if (now - lastTick > 250) frame(now);
 }, 100);
+
+// Glue the page to the road. Same idea as placeTv below, against a different
+// surface: the rect is measured from the geometry every frame rather than
+// animated by CSS, so the panel cannot drift off the thing it is written on.
+// It is called AFTER render(), when the hinge's matrixWorld is current.
+function placeRead() {
+  const box = document.getElementById('readbox');
+  // The dim layer lives as long as the fold does, so closing plays backwards
+  // instead of snapping the page away while the road is still standing.
+  readEl.classList.toggle('on', reading !== null || readPitch > 0.004);
+  readEl.style.background = 'rgba(3,4,10,' + (0.45 * readPitch).toFixed(3) + ')';
+  if (readPitch < 0.004 && reading === null) { box.style.display = 'none'; return; }
+  const r = readRect();
+  // Behind the camera, or degenerate: project() wraps the sign of x/y when a
+  // corner is behind the eye, which turns the rect inside out. Rather than
+  // draw a panel in the wrong place, do not draw one.
+  if (!(r.w > 40 && r.h > 40) || !isFinite(r.w)) { box.style.display = 'none'; return; }
+  box.style.display = 'flex';
+  // Inset a little: the page sits ON the tarmac, not lapped over the rails.
+  const pad = Math.min(28, r.w * 0.035);
+  let x = r.x + pad, y = r.y + pad;
+  let w = Math.max(0, r.w - pad * 2), h = Math.max(0, r.h - pad * 2);
+  // Clamped to the viewport, and this is a real constraint rather than a
+  // belt-and-braces guard: a surface standing 170 units away projects taller
+  // than a 720px window, and it projects taller still in a short one. Being
+  // glued to the road must not mean being unreachable off the bottom of it.
+  const M = 8;
+  w = Math.min(w, lastW - M * 2); h = Math.min(h, lastH - M * 2);
+  x = Math.min(Math.max(M, x), lastW - w - M);
+  y = Math.min(Math.max(M, y), lastH - h - M);
+  box.style.left = x + 'px'; box.style.top = y + 'px';
+  box.style.width = w + 'px'; box.style.height = h + 'px';
+  // Fades in with the fold rather than on its own clock, so there is never a
+  // frame where the page is legible and the road it belongs to is not.
+  box.style.opacity = Math.min(1, Math.max(0, (readPitch - 0.25) / 0.6));
+}
 
 // Keep the iframe glued to the monitor's screen rect. The rect comes from the
 // same transform the canvas uses, so the page sits inside the bezel exactly.
@@ -1118,7 +1278,6 @@ function openReading(m) {
   }
   body.appendChild(dl);
 
-  readEl.classList.add('on');
   loadReadChat();
   // Focus the field, but only after the transition -- focusing mid-animation
   // makes the browser scroll the panel to where it is going to be, not where
@@ -1128,7 +1287,6 @@ function openReading(m) {
 
 function closeReading() {
   reading = null;
-  readEl.classList.remove('on');
   document.getElementById('saybox').blur();
 }
 
