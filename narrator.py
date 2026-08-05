@@ -97,6 +97,72 @@ def voicebox_profiles(timeout=4.0):
 
 NARRATOR_VERSION = "ravio.narrator.v1"
 
+# --- how a name is SAID, which is not how it is written ---------------------
+# This repository names things for the eye. `TRAAVIIS` reads fine on a sign and
+# a synthesiser has no idea it is a person's name with the vowels stretched --
+# it either spells it out or attacks the double A. Same for every ALL-CAPS lane
+# and every dotted domain.
+#
+# The transform runs on the way to the SYNTHESISER ONLY. The caption keeps the
+# real name, because the caption is what makes the claim and the name on the
+# sign has to match the name in the graph. Sound is a rendering; spelling is
+# the record.
+#
+# It also lives here rather than in the voice server, so that swapping in a
+# real Voicebox does not take the pronunciations with it.
+SPOKEN = {
+    "TRAAVIIS": "Travis",           # a name, stretched for the eye
+    "RAVIO": "Ravio",
+    "TRVM": "T R V M",              # no vowels: an initialism, spell it
+    "WRL": "W R L",
+    "WRLM": "W R L M",
+    "KAG": "K A G",
+    "amp": "amp",                   # already a word; keep it out of the caps rule
+}
+
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_CAPS = re.compile(r"\b[A-Z][A-Z0-9]{1,}\b")
+# Only real TLDs. `systems` was in here and ate the second half of
+# `WebHost.Systems`, which is a product name and not a domain.
+_TLD = re.compile(r"\.(com|org|net|io|dev)\b", re.I)
+# A dot BETWEEN LETTERS joins an identifier and is said as a pause, not as
+# the word "dot". Digits are excluded so 0.60 stays a number.
+_DOTJOIN = re.compile(r"(?<=[A-Za-z])\.(?=[A-Za-z])")
+_VOWEL = re.compile(r"[AEIOUY]")
+
+
+def _say_word(w):
+    """One ALL-CAPS token, spoken.
+
+    A word with vowels is a word -- title-case it so it is pronounced rather
+    than shouted or spelled. A word without them is an initialism, and letters
+    are the only honest reading.
+    """
+    if w in SPOKEN:
+        return SPOKEN[w]
+    if len(w) <= 4 and not _VOWEL.search(w):
+        return " ".join(w)
+    return w.title()
+
+
+def spoken(text):
+    """Rewrite a line for the ear. Never for the record."""
+    if not text:
+        return text
+    # amp writes "1 document(s)" because it does not know the count in advance.
+    # A synthesiser reads the parentheses out loud.
+    text = re.sub(r"\(s\)", "s", text)
+    for k, v in SPOKEN.items():
+        text = re.sub(r"\b%s\b" % re.escape(k), v, text)
+    text = _TLD.sub("", text)             # "agentelic.com" -> "agentelic"
+    text = _DOTJOIN.sub(" ", text)        # "WebHost.Systems" -> "WebHost Systems"
+    text = _CAMEL.sub(" ", text)          # AmpersandBoxDesign -> Ampersand Box Design
+    text = _CAPS.sub(lambda m: _say_word(m.group(0)), text)
+    # Identifiers are written with separators and said without them. `.` is
+    # excluded on purpose: it still has to end a sentence.
+    text = text.replace("_", " ").replace("-", " ")
+    return re.sub(r"\s{2,}", " ", text).strip()
+
 # --- moderation ------------------------------------------------------------
 # Gate 1: a local deny-list, always on, no network, no key. Gate 2 (OpenAI's
 # free moderation endpoint) is specced but not wired -- it needs a key and this
@@ -186,6 +252,23 @@ KIND_PHRASE = {
 }
 
 
+def place(row):
+    """Where a milepost happened, in words. None when it truly has no home.
+
+    A lane row names its lane; a row with only a workspace names the district.
+    Both are more use to a listener than the milepost number, and one of the
+    two is almost always present.
+    """
+    lane, ws = row.get("lane"), row.get("workspace")
+    if lane and ws:
+        return "%s, in %s" % (lane, ws)
+    if lane:
+        return lane
+    if ws:
+        return "the %s district" % ws
+    return None
+
+
 def line_for(row, world):
     """The commentary line for one milepost, or None to stay quiet.
 
@@ -203,19 +286,32 @@ def line_for(row, world):
         if m is None or m % 12 != 0:
             return None
         rung = row.get("rung")
-        if lane:
-            return "Still on %s, %s." % (lane, RUNG_PHRASE.get(rung, ""))
+        where = place(row)
+        if where:
+            return "Still on %s, %s." % (where, RUNG_PHRASE.get(rung, ""))
         return None
 
     what = KIND_PHRASE.get(kind, "something changed")
-    where = " in %s" % lane if lane else ""
     detail = row.get("detail") or {}
     path = detail.get("path")
     tail = ""
     if path:
-        tail = " — %s" % str(path).split("/")[-1]
-    return "Mile %s: %s%s%s." % (
-        format(m, ","), what, where, tail)
+        # The file, without its dotfile leader or its extension. ".brief.json"
+        # spoken literally is "dot brief dot json", which is three words of
+        # punctuation for one word of meaning.
+        stem = str(path).split("/")[-1].lstrip(".").rsplit(".", 1)[0]
+        if stem:
+            tail = " — %s" % stem
+    # LEAD WITH WHERE, NOT WITH THE ODOMETER.
+    #
+    # This used to open "Mile 1,847: ..." on every line. The number is already
+    # on the sign, on the dashboard and in the HUD -- reading it aloud spends
+    # the only channel that cannot be skimmed on the one fact that is hardest
+    # to miss. Worse, the lane was appended only when the row HAD a lane, and
+    # most rows do not: they carry a workspace instead. So the spoken line
+    # announced a number and then declined to say where it happened.
+    where = place(row) or "the board"
+    return "%s: %s%s." % (where[0].upper() + where[1:], what, tail)
 
 
 def gauge_lines(world):

@@ -291,7 +291,8 @@ function drawMonitor(c, m, st, i) {
     }
     if (line && ly <= m.y + m.h - 24) c.fillText(line, m.x + 24, ly);
     c.fillStyle = 'rgba(255,255,255,0.32)'; c.font = '600 12px Arial';
-    c.fillText('1-7 select a tube  ·  V for controls', m.x + 24, m.y + m.h - 16);
+    c.fillText('1-7 tube · V controls · B status · M mute · click a sign to read it',
+               m.x + 24, m.y + m.h - 16);
   } else if (m.t < 0.35) {
     // now-playing card
     const cx = m.x + m.w / 2;

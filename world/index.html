@@ -76,6 +76,18 @@
   .st:hover { background:rgba(242,193,78,.28); }
   #odo   { top:16px; right:18px; text-align:right; }
 
+  /* Voice controls. Muting has to be reachable without the keyboard: the
+     embedded console takes focus for good once clicked, and "I cannot make it
+     stop talking" is the fastest way to close a stream. */
+  #voicebar { position:absolute; top:112px; right:18px; display:flex; gap:7px;
+              pointer-events:auto; }
+  #voicebar button { cursor:pointer; background:rgba(6,9,20,.86);
+                     border:1px solid rgba(45,226,230,.45); color:#2DE2E6;
+                     border-radius:6px; font:700 10px Arial; letter-spacing:.13em;
+                     padding:5px 9px; }
+  #voicebar button:hover { background:rgba(45,226,230,.18); }
+  #voicebar button.off { border-color:rgba(255,93,162,.6); color:#FF5DA2; }
+
   /* instrument cluster, bottom centre, inside the canopy aperture */
   #cluster { left:50%; transform:translateX(-50%); bottom:16px;
              display:flex; gap:14px; align-items:flex-end; }
@@ -208,6 +220,11 @@
     <div id="saytxt" style="display:none"></div>
     <div id="saylog" style="display:none"></div>
     <div id="filt" class="filt"></div>
+  </div>
+
+  <div id="voicebar">
+    <button id="vmute" title="voice on/off (M)">VOICE ON</button>
+    <button id="vstat" title="say where I am and how it is doing (B)">STATUS</button>
   </div>
 
   <div id="err"></div>
@@ -350,6 +367,9 @@ async function poll() {
         if (prefs.ship) { ship.x = prefs.ship.x || 0; ship.y = prefs.ship.y || 0; }
         if (prefs.look) cockpit.lookTarget = 1;
         if (prefs.tube) cockpit.tube = prefs.tube;
+        // Restored on purpose: somebody who muted this yesterday did not
+        // consent to it talking again today because the page reloaded.
+        if (prefs.muted) setMuted(true);
         for (const b of boards) b.m = null;
         loadControls();
       }
@@ -540,6 +560,7 @@ function savePrefs() {
       v: 1,
       lanes: prefLanes,          // remembered PER DISTRICT, see note below
       tube: cockpit.tube,
+      muted: muted ? 1 : 0,
       look: cockpit.lookTarget > 0.5 ? 1 : 0,
       tv: cockpit.tv ? cockpit.tv.url : null,
       shipM: Math.round(shipM) || null,
@@ -734,6 +755,8 @@ addEventListener('keydown', e => {
   keys.add(e.key.toLowerCase());
   const k = e.key.toLowerCase();
   if (k === 'c') { ship.x = 0; ship.y = 0; ship.vx = 0; ship.vy = 0; }
+  if (k === 'm') setMuted(!muted);
+  if (k === 'b') sayStatus();
   if (k === 'v') cockpit.lookTarget = cockpit.lookTarget > 0.5 ? 0 : 1;
   if (k === '[') cycleLane(-1);
   if (k === ']') cycleLane(+1);
@@ -1390,31 +1413,59 @@ window.__say = (text, opts) => speak(text, opts || {});
 const sayQ = [];
 let saying = false;
 
+let sayingResolve = null;          // settles whatever is playing right now
+
 function stopSpeaking() {
   sayQ.length = 0;
+  sayGen++;                        // invalidates every utterance in flight
+  if (sayAbort) { try { sayAbort.abort(); } catch (e) {} sayAbort = null; }
   try { speechSynthesis.cancel(); } catch (e) { /* no engine, nothing to cancel */ }
   if (audioEl) { audioEl.onended = null; audioEl.onerror = null; audioEl.pause(); }
+  // Pausing an <audio> does NOT fire `ended`. Without this the pump sits on a
+  // promise nothing will ever settle until the 90 s guard trips -- silent, but
+  // still `saying: true`, and therefore deaf to the next thing said. Observed
+  // on the first mute: the label flipped and the state did not.
+  if (sayingResolve) { const f = sayingResolve; sayingResolve = null; f(); }
 }
 
 // Resolves when the clip has actually FINISHED, which is the whole point --
 // the previous version resolved when playback STARTED, so the next line began
 // immediately on top of it.
+// `sayGen` is what makes stopping actually stop.
+//
+// Settling this promise does NOT halt its async body. An utterance interrupted
+// while awaiting /speak kept going, built its <audio> and played it -- so
+// clicking STATUS produced the very thing the queue exists to prevent: the
+// aborted line and the new line together. Resolving a promise cancels nothing.
+//
+// Every utterance captures the generation it started in and re-checks it after
+// every await. `stopSpeaking()` bumps the generation and aborts the fetch, so a
+// superseded utterance discovers it is superseded before it can make a sound.
+let sayGen = 0, sayAbort = null;
+
 function utter(text) {
   return new Promise(async resolve => {
+    const gen = sayGen;
     let done = false;
     const finish = () => { if (!done) { done = true; resolve(); } };
     // A promise that never settles would wedge the queue permanently, and a
     // wedged queue is a stream that goes silent and never recovers.
     const guard = setTimeout(finish, 90000);
-    const end = () => { clearTimeout(guard); finish(); };
+    const end = () => { clearTimeout(guard); if (sayGen === gen) sayingResolve = null; finish(); };
+    const stale = () => gen !== sayGen || muted;
+    sayingResolve = end;          // so stopSpeaking() can settle this one
 
     if (voiceOn) {
+      const ac = ('AbortController' in self) ? new AbortController() : null;
+      sayAbort = ac;
       try {
         const r = await fetch('speak', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text }) });
+          body: JSON.stringify({ text }), signal: ac ? ac.signal : undefined });
+        if (stale()) return end();
         if (r.ok) {
           const blob = await r.blob();
+          if (stale()) return end();
           if (audioEl) { try { URL.revokeObjectURL(audioEl.src); } catch (e) {} }
           audioEl = new Audio(URL.createObjectURL(blob));
           audioEl.onended = end; audioEl.onerror = end;
@@ -1422,8 +1473,12 @@ function utter(text) {
           return;
         }
         if (r.status === 503) voiceOn = false;      // it went away; stop trying
-      } catch (e) { voiceOn = false; }
+      } catch (e) {
+        if (stale()) return end();                  // aborted, not broken
+        voiceOn = false;
+      }
     }
+    if (stale()) return end();
     if (voices.length) {
       try { speechSynthesis.cancel(); } catch (e) {}
       const u = new SpeechSynthesisUtterance(text);
@@ -1459,8 +1514,71 @@ async function pump() {
 // else is the operator being answered -- a mic read-back, a reply from the
 // orchestrator -- and that outranks narration on any page, so it takes the
 // floor and tells the others to stop.
+// Muting silences the AUDIO and nothing else. Captions keep coming, the
+// narrator keeps being elected, and the queue keeps draining -- otherwise
+// un-muting would dump a backlog of stale lines, which is the failure §8
+// already refuses.
+let muted = false;
+
+function setMuted(v) {
+  muted = !!v;
+  if (muted) stopSpeaking();
+  const b = document.getElementById('vmute');
+  b.textContent = muted ? 'VOICE OFF' : 'VOICE ON';
+  b.classList.toggle('off', muted);
+  queueSave();
+}
+
+// "Where am I and how is it doing", on demand. Composed from what the page
+// already holds -- the gauges are amp's own ratings and the `why` beside each
+// one is amp's own prose, so this quotes rather than summarises.
+//
+// Unrecorded ratings come FIRST. An absence is more interesting than a number,
+// and saying it out loud is invariant 6 spoken.
+function statusLine() {
+  const lane = cockpit.lane || (world && world.car && world.car.lane);
+  const ws = (world && world.car && world.car.workspace);
+  const g = gaugesFor(lane);
+  const bits = [];
+  if (ws) bits.push('District ' + ws + '.');
+  bits.push(lane ? 'Lane ' + lane + '.' : 'No lane selected.');
+  const rung = (world && world.dial && world.dial.rung);
+  if (rung) bits.push('Evidence stands at ' + rung + '.');
+  const backlog = (world && world.backlog) || 0;
+  bits.push(backlog ? backlog + ' change' + (backlog === 1 ? '' : 's') + ' still landing.'
+                    : 'Nothing is waiting.');
+
+  const rated = Object.entries(g).filter(([, v]) => v && typeof v === 'object');
+  rated.sort((a, b) => (a[1].value == null ? 0 : 1) - (b[1].value == null ? 0 : 1));
+  // Two at a time. Reading all seven aloud is a minute of speech nobody asked
+  // for, and the tube rack already shows every one of them at a glance.
+  // amp's `why` prose does not reliably end in a full stop, and two of them
+  // joined without one ran together into a single unreadable sentence.
+  const stop = t => { t = (t || '').trim(); return t && !/[.!?]$/.test(t) ? t + '.' : t; };
+  for (const [name, v] of rated.slice(0, 2)) {
+    const why = stop(v.why);
+    if (v.value == null) bits.push(name + ' is unrecorded.' + (why ? ' ' + why : ''));
+    else bits.push(name + ' reads ' + Number(v.value).toFixed(2)
+                   + (typeof v.bar === 'number' ? ' against a bar of ' + v.bar.toFixed(2) : '')
+                   + '.' + (why ? ' ' + why : ''));
+  }
+  return bits.join(' ');
+}
+
+function sayStatus() {
+  const text = statusLine();
+  showCaption(text);
+  // Asked for, so it interrupts: a status you requested arriving behind two
+  // queued narration lines is a status you have stopped listening for.
+  speak(text, { interrupt: true });
+}
+
+document.getElementById('vmute').onclick = () => setMuted(!muted);
+document.getElementById('vstat').onclick = sayStatus;
+
 async function speak(text, { ambient = false, interrupt = false } = {}) {
   if (!text) return;
+  if (muted) return;
   if (ambient) {
     if (!isNarrator()) return;
     if (Date.now() < hushUntil) return;

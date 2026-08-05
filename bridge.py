@@ -1012,8 +1012,12 @@ def make_handler(bridge):
                     return self._send(403, json.dumps(
                         {"ok": False, "gate": v.gate, "reason": v.reason}),
                         "application/json")
+                # Pronunciation is applied HERE: after the gate, before the
+                # synthesiser, and never to the caption. Moderating the spoken
+                # form rather than the written one would mean the deny-list
+                # was checking a string nobody ever wrote down.
                 audio, ctype = narrator.voicebox_speak(
-                    text, body.get("profile"))
+                    narrator.spoken(text), body.get("profile"))
                 if audio is None:
                     # Voicebox absent is NOT an error condition for the stream.
                     return self._send(503, json.dumps(
