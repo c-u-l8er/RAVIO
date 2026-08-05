@@ -538,18 +538,24 @@ export function lerpRect(a, b, t) {
 // design space as the instrument, so the growth is continuous with the thing
 // that started it rather than a DOM box appearing over the top of it.
 export function drawMorph(c, m, t) {
+  // THE PLATE IS THE TRANSITION, NOT THE FRAME.
+  //
+  // It used to stay at full strength once open, sitting a little proud of the
+  // DOM panel -- so a finished modal had two borders around it, the canvas
+  // plate outside and the page's own edge inside. The plate now fades out as
+  // the page becomes opaque: it carries the growth and then gets out of the
+  // way, leaving exactly one frame. (It also drew its own inner rim, which
+  // made three lines at the corner.)
+  const fade = 1 - Math.max(0, Math.min(1, (t - 0.82) / 0.16));
+  const a = Math.min(1, t * 2.2) * fade;
+  if (a <= 0.002) return;
   c.save();
-  c.globalAlpha = Math.min(1, t * 2.2);
+  c.globalAlpha = a;
   rr(c, m.x, m.y, m.w, m.h, Math.max(2, m.r));
   c.fillStyle = 'rgba(7,11,22,0.96)';
   c.fill();
   c.lineWidth = 2.5;
   c.strokeStyle = 'rgba(45,226,230,' + (0.30 + 0.45 * t).toFixed(3) + ')';
-  c.stroke();
-  // an inner rim, so the plate still reads as an instrument face mid-grow
-  rr(c, m.x + 6, m.y + 6, m.w - 12, m.h - 12, Math.max(1, m.r - 5));
-  c.lineWidth = 1;
-  c.strokeStyle = 'rgba(45,226,230,0.13)';
   c.stroke();
   c.restore();
 }

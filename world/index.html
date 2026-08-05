@@ -1194,6 +1194,8 @@ window.__read = () => ({
   hover: hoverHit && (hoverHit.kind + ':' + (hoverHit.name || hoverHit.index || '')),
   zoomBoard: zoomBoard ? zoomBoard.m : null,
   zoomD0: +zoomD0.toFixed(1),
+  look: +cockpit.look.toFixed(3), lookTarget: cockpit.lookTarget,
+  tv: cockpit.tv ? cockpit.tv.id : null,
   signPos: zoomBoard ? (() => { const v = new THREE.Vector3();
       zoomBoard.grp.getWorldPosition(v);
       return { at: [v.x, v.y, v.z].map(n => +n.toFixed(1)),
@@ -1467,9 +1469,20 @@ function frame(now) {
 
   // looking down tilts the eye toward the console; reading overrides it and
   // brings the eye level, because you have stopped to look at something ahead
-  cockpit.look += (((reading !== null && readSource === 'road') ? 0
-                    : (readSource === 'dash' && reading !== null) ? 1
-                    : cockpit.lookTarget) - cockpit.look) * Math.min(1, dt * 4);
+  // DO NOT LEAN IN FOR A DASH READ.
+  //
+  // This drove `look` to 1 on the theory that a dash read should keep you
+  // looking at the dash. But monRect() grows with `look` -- that is what the
+  // lean IS -- so opening a tube expanded the cockpit monitor underneath the
+  // panel: a second screen swelling behind the page you just opened. The
+  // instruments themselves sit at fixed positions and are readable at any
+  // lean, so a dash read has no reason to move the eye at all.
+  //
+  // It also kept the design space sliding by look * 17% of the height while
+  // the plate was growing through it, which is the transform the panel is
+  // pinned to.
+  const lookWant = (reading !== null && readSource !== 'dash') ? 0 : cockpit.lookTarget;
+  cockpit.look += (lookWant - cockpit.look) * Math.min(1, dt * 4);
 
   if (!noGL) renderer.render(scene, camera);
 
@@ -1578,8 +1591,10 @@ function placeRead() {
   // draw a panel in the wrong place, do not draw one.
   if (!(r.w > 40 && r.h > 40) || !isFinite(r.w)) { box.style.display = 'none'; return; }
   box.style.display = 'flex';
-  // Inset a little: the page sits ON the tarmac, not lapped over the rails.
-  const pad = Math.min(28, r.w * 0.035);
+  // The road inset stays -- the page sits ON the tarmac, not lapped over the
+  // rails. An instrument has no rails, and insetting there is what left the
+  // plate showing as a second border around the panel.
+  const pad = m ? 0 : Math.min(28, r.w * 0.035);
   let x = r.x + pad, y = r.y + pad;
   let w = Math.max(0, r.w - pad * 2), h = Math.max(0, r.h - pad * 2);
   // Clamped to the viewport, and this is a real constraint rather than a
@@ -1596,7 +1611,7 @@ function placeRead() {
   // frame where the page is legible and the road it belongs to is not.
   // The text arrives once the shape has mostly finished becoming a page. Any
   // earlier and you are reading a paragraph inside a circle.
-  box.style.opacity = Math.min(1, Math.max(0, (open - 0.45) / 0.45));
+  box.style.opacity = Math.min(1, Math.max(0, (open - 0.35) / 0.42));
 }
 
 // Keep the iframe glued to the monitor's screen rect. The rect comes from the
