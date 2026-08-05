@@ -147,6 +147,13 @@
   #readhd .k  { font:700 11px Arial; letter-spacing:1.6px; text-transform:uppercase;
                 color:#F2C14E; }
   #readhd .at { margin-left:auto; font:400 12px Arial; color:#7f8aa6; }
+  /* Only there when there is somewhere to go. A dead back arrow is worse than
+     none: it says this panel has a history and then refuses to move. */
+  #readback { cursor:pointer; font:700 22px Arial; color:#2DE2E6; padding:0 2px;
+              line-height:.8; display:none; }
+  #readbox.canback #readback { display:inline; }
+  #readback:hover { color:#F2C14E; }
+  #readbox.ad #readback { color:#F2C14E; }
   #readx { cursor:pointer; font:700 15px Arial; color:#7f8aa6; padding:0 4px; }
   #readx:hover { color:#FF5DA2; }
 
@@ -306,6 +313,7 @@
 <div id="read">
   <div id="readbox">
     <div id="readhd">
+      <span id="readback" title="back (Backspace)">‹</span>
       <span class="m" id="readm">—</span>
       <span class="k" id="readk"></span>
       <span class="at" id="readat"></span>
@@ -943,6 +951,10 @@ addEventListener('keydown', e => {
   // meant for the text fly the ship and `1`-`7` swap gauges you cannot see.
   if (reading !== null) {
     if (kk === 'escape') closeReading();
+    // Backspace goes back, but never while typing a reply into the field.
+    if (kk === 'backspace' && document.activeElement !== document.getElementById('saybox')) {
+      e.preventDefault(); goBack();
+    }
     return;
   }
   keys.add(e.key.toLowerCase());
@@ -1107,9 +1119,35 @@ function boardAt(m) {
   return boards.find(b => b.m === m) || null;
 }
 
+// Where the plate ENDS UP, expressed in the dash's design space but derived
+// from the viewport.
+//
+// A fixed design-space rectangle cannot fill the screen here. Leaning in lifts
+// the whole dash face by look * 17% of the height, so design y=46 lands off
+// the top and the panel stopped at about three quarters of the height. The
+// target is therefore a viewport inset, converted BACK through the same
+// transform -- which makes it fill however the window is shaped and whatever
+// the lean is doing.
+function panelTarget() {
+  const dc = document.getElementById('dashcv');
+  if (!dc.width || !lastW) return MORPH_PANEL;
+  const s = dc.width / DESIGN.w;
+  const lift = cockpit.tv ? 0 : (cockpit.look || 0) * (dc.height * 0.17);
+  const ty = dc.height - DESIGN.h * s - lift;
+  const k = lastW / dc.width;
+  const inset = 0.022;
+  const toDesignX = cx => (cx / k) / s;
+  const toDesignY = cy => ((cy / k) - ty) / s;
+  return { x: toDesignX(lastW * inset),
+           y: toDesignY(lastH * inset),
+           w: toDesignX(lastW * (1 - inset)) - toDesignX(lastW * inset),
+           h: toDesignY(lastH * (1 - inset)) - toDesignY(lastH * inset),
+           r: 22 };
+}
+
 function morphRect() {
   if (!morphFrom || morphT < 0.001) return null;
-  return lerpRect(morphFrom, MORPH_PANEL, morphT);
+  return lerpRect(morphFrom, panelTarget(), morphT);
 }
 
 // Design space -> client pixels, using the SAME transform hitTest inverts, so
@@ -1565,7 +1603,11 @@ function placeRead() {
 // same transform the canvas uses, so the page sits inside the bezel exactly.
 function placeTv(dc) {
   const tv = document.getElementById('tv');
-  const want = cockpit.tv && cockpit.look > 0.35;
+  // NOT while something is open. A dash read drives `look` to 1 to bring the
+  // cockpit round, and that is exactly the condition that used to reveal the
+  // TV -- so opening a tube lit the screen behind the panel and two pages were
+  // up at once. One page at a time, whichever one you asked for.
+  const want = cockpit.tv && cockpit.look > 0.35 && reading === null;
   // The flight HUD sits at z-index 5 and the TV at 7, so the panels did not
   // overlap the page -- they were simply BURIED under it, half-visible at the
   // edges and fighting the console's own chrome. While a page is up they are
@@ -1671,11 +1713,51 @@ function readTitle(row, m) {
 //   actions  amp's own published controls -- the ones with a `post` fire
 //            through /act, the ones without are console pages and say so
 let inspectToken = 0;
+// Where you came FROM. Drilling an advert into one of its ratings, or a lane
+// into a tube, is a real move between pages and it needed a way back -- without
+// one the only exit was Escape, which threw away the sign you had flown to.
+// Each entry is enough to re-open a view exactly, including the surface it grew
+// out of, so going back replays the same animation in reverse order.
+let readStack = [];
+
+function pushHistory(entry) {
+  readStack.push(entry);
+  if (readStack.length > 12) readStack.shift();
+  syncBack();
+}
+
+// A snapshot of the view currently open, or nothing when none is. Recorded at
+// the moment a NEW view is opened, so the stack holds where you were rather
+// than where you are going.
+function rememberHere() {
+  if (reading === null) { readStack = []; syncBack(); return; }
+  if (readSource === 'sign' && zoomBoard) pushHistory({ kind: 'sign', board: zoomBoard });
+  else if (typeof reading === 'number') pushHistory({ kind: 'milepost', m: reading });
+  else if (lastView) pushHistory(lastView);
+}
+
+let lastView = null;
+
+function syncBack() {
+  document.getElementById('readbox').classList.toggle('canback', readStack.length > 0);
+}
+
+function goBack() {
+  const prev = readStack.pop();
+  syncBack();
+  if (!prev) return closeReading();
+  // Popped BEFORE re-opening, so the view we are returning to does not push
+  // itself back on and trap you in a two-page loop.
+  if (prev.kind === 'sign') openSign(prev.board, true);
+  else if (prev.kind === 'milepost') openReading(prev.m, true);
+  else openInspect(prev.k, prev.name, prev.lane, prev.from, prev.board, true);
+}
 
 // A billboard is a lane's authored direction, so it opens the lane -- but the
 // PANEL is dressed as the sign it came from, because you clicked a sign and
 // what you should get is that sign, closer.
-function openSign(board) {
+function openSign(board, isBack) {
+  if (!isBack) rememberHere();
   const lane = cockpit.lane || (world && world.car && world.car.lane) || null;
   const dir = ((world && world.directions) || {})[lane] || null;
   const row = journal.get(board.m);
@@ -1683,7 +1765,7 @@ function openSign(board) {
   document.getElementById('readbox').classList.toggle('ad', !!isAd);
   if (isAd) return openAd(board, lane, dir);
   document.getElementById('readbox').classList.remove('ad');
-  return openInspect('lane', null, null, null, board);
+  return openInspect('lane', null, null, null, board, true);
 }
 
 // `board` present means a BILLBOARD opened this, so the ship flies to the sign
@@ -1735,7 +1817,8 @@ async function openAd(board, lane, dir) {
   if (token !== inspectToken) return;
 }
 
-async function openInspect(kind, name, lane, from, board) {
+async function openInspect(kind, name, lane, from, board, isBack) {
+  if (!isBack) rememberHere();
   const token = ++inspectToken;
   reading = 'inspect:' + kind + ':' + (name || '');
   // An instrument opened it, so the instrument becomes the page. Without a
@@ -1761,6 +1844,7 @@ async function openInspect(kind, name, lane, from, board) {
   // rather than sliding the old plate across to the new dial.
   if (morphT > 0.02 && lastMorphKey !== (kind + ':' + (name || ''))) morphT = 0;
   lastMorphKey = kind + ':' + (name || '');
+  lastView = { kind: 'inspect', k: kind, name, lane, from, board: null };
   return fillInspect(kind, name, lane, token);
 }
 
@@ -1881,7 +1965,8 @@ function openConsole(a) {
   note('opened the console on the screen — look down (V) to use it');
 }
 
-function openReading(m) {
+function openReading(m, isBack) {
+  if (!isBack) rememberHere();
   reading = m;
   readSource = 'road';
   morphT = 0; morphFrom = null; lastMorphKey = null;   // see openInspect
@@ -1941,6 +2026,7 @@ function openReading(m) {
 
 function closeReading() {
   reading = null;
+  readStack = []; lastView = null; syncBack();
   document.getElementById('saybox').blur();
 }
 
@@ -2088,6 +2174,7 @@ async function toggleMic() {
 }
 
 document.getElementById('readx').onclick = closeReading;
+document.getElementById('readback').onclick = goBack;
 document.getElementById('send').onclick = () => {
   const t = document.getElementById('saybox').value.trim();
   if (t) sendSaid(t);

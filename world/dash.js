@@ -503,7 +503,10 @@ export const DESIGN = { w: DW, h: DH };
 // Where any instrument grows to. Inset rather than full-bleed so the thing it
 // grew out of is still visible around the edge -- otherwise the morph reads as
 // a screen change rather than as this object opening.
-export const PANEL = { x: 210, y: 96, w: DW - 420, h: DH - 300, r: 26 };
+// Nearly the whole face. The first version stopped at 780 of 1080 -- about
+// 72% of the height -- which left a band of dashboard under the panel and made
+// a full page look like a widget that had failed to finish opening.
+export const PANEL = { x: 130, y: 46, w: DW - 260, h: DH - 108, r: 22 };
 
 export function sourceRect(kind, name, st) {
   if (kind === 'gauge') {
