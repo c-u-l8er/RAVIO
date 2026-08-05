@@ -1637,8 +1637,16 @@ function placeTv(dc) {
                       delete tv.dataset.url; }
     return;
   }
+  const aim = cockpit.tv.url + '|' + (cockpit.tv.lane || '') + '|' + (cockpit.tv.tab || '');
   if (tv.dataset.url !== cockpit.tv.url) {
-    tv.dataset.url = cockpit.tv.url; tv.src = cockpit.tv.url;
+    tv.dataset.url = cockpit.tv.url; tv.dataset.aim = aim;
+    tv.onload = () => aimConsole(tv, cockpit.tv);
+    tv.src = cockpit.tv.url;
+  } else if (tv.dataset.aim !== aim) {
+    // Same page, different destination: no reload, just re-aim. Reloading
+    // would throw away whatever the console had already fetched.
+    tv.dataset.aim = aim;
+    aimConsole(tv, cockpit.tv);
   }
   const r = tvRect(cockpit.look, (cockpit.actions || []).length,
                    dc.width, dc.height, true);
@@ -1972,12 +1980,49 @@ async function fireAction(a) {
 }
 
 // An action with no `post` is a console PAGE, so put the console on the TV
-// rather than pretending the control does not exist.
+// rather than pretending the control does not exist -- AT the page it names.
+//
+// It used to open `/console` and stop there, which lands on whatever tab and
+// lane the console was last left on. amp publishes `tab` on every one of these
+// actions and the bridge was dropping it, so "Open Goals" and "Open Pull
+// requests" were the same button with different words on it.
 function openConsole(a) {
-  cockpit.tv = { id: 'console', label: a.label || 'the console', url: '/console' };
+  cockpit.tv = { id: 'console', label: a.label || 'the console', url: '/console',
+                 tab: a.tab || null,
+                 lane: a.lane || cockpit.lane
+                       || (world && world.car && world.car.lane) || null };
   cockpit.lookTarget = 1;
   queueSave();
-  note('opened the console on the screen — look down (V) to use it');
+  // Close the panel. The TV is deliberately held down while anything is open
+  // (one page at a time), so opening a console page from inside a modal put
+  // it behind the very thing that hides it -- and read as the button doing
+  // nothing at all.
+  closeReading();
+  flash('opened ' + (a.tab || 'the console') + ' on the screen');
+}
+
+// Point the framed console at a lane and a tab.
+//
+// The bridge proxies it, so the iframe is SAME-ORIGIN and the console's own
+// globals are reachable -- no message protocol to invent and nothing to change
+// in amp. select() then showTab(), in that order: the tab panes load against
+// the selected lane, so tabbing first shows the previous lane's contents for a
+// beat. Everything is guarded because a real Voicebox-style third-party page
+// on this screen will have none of these, and that must not throw.
+function aimConsole(frame, tv) {
+  if (!tv || tv.url !== '/console') return;
+  let w;
+  try { w = frame.contentWindow; if (!w || !w.document) return; } catch (e) { return; }
+  const go = () => {
+    try {
+      if (tv.lane && typeof w.select === 'function') w.select(tv.lane);
+      if (tv.tab && typeof w.showTab === 'function') w.showTab(tv.tab);
+    } catch (e) { /* the console is not ours to depend on */ }
+  };
+  // The console builds its lane list from a fetch, so select() before that
+  // lands has nothing to select. Try on load and then a few times after.
+  go();
+  for (const d of [250, 700, 1500, 2500]) setTimeout(go, d);
 }
 
 function openReading(m, isBack) {

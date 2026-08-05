@@ -828,9 +828,13 @@ class Bridge:
             for a in (step.get("actions") or []):
                 if not isinstance(a, dict):
                     continue
+                # `tab` is what makes a console action openable AT something
+                # rather than just openable. Dropping it meant every one of
+                # them landed on whatever page the console happened to be on.
                 out.append({"id": a.get("id"), "label": a.get("label"),
                             "why": a.get("why"), "post": a.get("post"),
                             "body": a.get("body"), "stage": step.get("stage"),
+                            "tab": a.get("tab"), "lane": a.get("lane") or lane,
                             "fires": bool(a.get("post")),
                             "relevant": a.get("id") in want})
         self.last_actions = [a for a in out if a.get("post")]
@@ -1144,6 +1148,8 @@ def make_handler(bridge):
                                          "label": a.get("label"),
                                          "why": a.get("why"),
                                          "post": a.get("post"),
+                                         "tab": a.get("tab"),
+                                         "lane": a.get("lane") or lane,
                                          "stage": step.get("stage"),
                                          "state": step.get("state")})
                 # Screens the TV can show. A lane's PREVIEW is amp's own child
@@ -1153,7 +1159,7 @@ def make_handler(bridge):
                 screens = [
                     {"id": "editor", "label": "the code editor · amp console",
                      "why": "the real console, proxied same-origin so its api works",
-                     "url": "/console"},
+                     "url": "/console", "lane": lane},
                     {"id": "code", "label": "code.traaviis.com",
                      "why": "the deployed marketing site",
                      "url": "https://code.traaviis.com"},
