@@ -1153,6 +1153,7 @@ def make_handler(bridge):
                                          "post": a.get("post"),
                                          "tab": a.get("tab"),
                                          "lane": a.get("lane") or lane,
+                                         "primary": bool(a.get("primary")),
                                          "stage": step.get("stage"),
                                          "state": step.get("state")})
                 # Screens the TV can show. A lane's PREVIEW is amp's own child
@@ -1162,7 +1163,16 @@ def make_handler(bridge):
                 screens = [
                     {"id": "editor", "label": "the code editor · amp console",
                      "why": "the real console, proxied same-origin so its api works",
-                     "url": "/console", "lane": lane},
+                     "url": "/console", "lane": lane,
+                     # WHERE the console should land, taken from amp rather
+                     # than picked here: the action amp marks `primary` for the
+                     # stage this lane is actually in. Opening the editor with
+                     # no tab left it on whatever page it was last on, which is
+                     # the same "opens somewhere arbitrary" the action buttons
+                     # had before they carried a tab.
+                     "tab": next((a.get("tab") for a in acts
+                                  if a.get("primary") and a.get("tab")
+                                  and a.get("stage") == stage), None)},
                     {"id": "code", "label": "code.traaviis.com",
                      "why": "the deployed marketing site, proxied so it frames "
                             "and navigates like a local page",
