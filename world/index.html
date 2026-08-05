@@ -1072,10 +1072,15 @@ const _corners = [[-1, READ_Z0], [1, READ_Z0], [1, READ_Z1], [-1, READ_Z1]]
   .map(([sx, z]) => new THREE.Vector3(sx * CORRIDOR_HALF, 0, z));
 const _p = new THREE.Vector3();
 const _rc = new THREE.Vector3();
+const _zp = new THREE.Vector3();   // where the sign being zoomed on actually is
 
 // The instrument's current shape, in the dashboard's own design space. null
 // when nothing on the dash is open, which is also what tells the dash not to
 // paint a plate.
+function boardAt(m) {
+  return boards.find(b => b.m === m) || null;
+}
+
 function morphRect() {
   if (!morphFrom || morphT < 0.001) return null;
   return lerpRect(morphFrom, MORPH_PANEL, morphT);
@@ -1116,8 +1121,13 @@ window.__src = (k, n) => sourceRect(k, n, {
   actions: cockpit.actions, tv: cockpit.tv });
 window.__inspect = (kind, name, lane, from) => openInspect(kind, name, lane, from);
 window.__openReading = m => openReading(m);
+window.__zoomSign = m => openInspect('lane', null, null, null, boardAt(m));
 window.__read = () => ({
   reading, source: readSource, morphT: +morphT.toFixed(3),
+  zoomT: +zoomT.toFixed(3), hoverT: +hoverT.toFixed(3),
+  hover: hoverHit && (hoverHit.kind + ':' + (hoverHit.name || hoverHit.index || '')),
+  zoomBoard: zoomBoard ? zoomBoard.m : null,
+  signRect: (readSource === 'sign') ? signRect() : null,
   morph: morphRect(), morphClient: morphRect() && designToClient(morphRect()),
   pitch: +readPitch.toFixed(3), rect: readRect(),
   hinge: +roadHinge.rotation.x.toFixed(3), view: [lastW, lastH],
@@ -1138,6 +1148,24 @@ window.__read = () => ({
     return [x0, x1, y0, y1, z0, z1].map(n => +n.toFixed(1));
   })(),
 });
+
+// The billboard's four corners on screen. Same job as readRect() does for the
+// standing road: the page is pinned to the thing it is about.
+function signRect() {
+  if (!zoomBoard) return null;
+  const panel = zoomBoard.grp.children[1];
+  const g = panel.geometry.parameters;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [sx, sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+    _p.set(sx * g.width / 2, sy * g.height / 2, 0);
+    panel.localToWorld(_p);
+    _p.project(camera);
+    const x = (_p.x * 0.5 + 0.5) * lastW, y = (-_p.y * 0.5 + 0.5) * lastH;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
 
 function readRect() {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -1188,9 +1216,15 @@ function frame(now) {
   // a deceleration you can see, not a freeze frame.
   const wantRoad = (reading !== null && readSource === 'road') ? 1 : 0;
   const wantMorph = (reading !== null && readSource === 'dash') ? 1 : 0;
+  const wantZoom = (reading !== null && readSource === 'sign') ? 1 : 0;
   readPitch += (wantRoad - readPitch) * Math.min(1, dt * 3.5);
   morphT += (wantMorph - morphT) * Math.min(1, dt * 4.5);
+  // Slower on the way in than the others: this one is a MOVE through space, and
+  // a fast dolly onto a billboard reads as a jump cut rather than as closing on
+  // something. Snappier on the way out, because leaving should not be a journey.
+  zoomT += (wantZoom - zoomT) * Math.min(1, dt * (wantZoom ? 2.2 : 4.0));
   holdT += ((reading !== null ? 1 : 0) - holdT) * Math.min(1, dt * 3.5);
+  hoverT += ((hoverHit ? 1 : 0) - hoverT) * Math.min(1, dt * 9);
   const fly = 1 - holdT;
 
   const scrubbed = flyScrub(dt);
@@ -1205,8 +1239,11 @@ function frame(now) {
   altitude += (altitudeTarget - altitude) * Math.min(1, dt * 0.5);
   flyShip(dt);
 
-  // ---- the scenery, which is the only part that needs a GPU --------------
-  if (!noGL) {
+  // ---- the scenery ------------------------------------------------------
+  // The SIMULATION runs with or without a GPU -- ribbons, boards, camera and
+  // projections are object maths, and skipping them headless meant every
+  // position the panel pins to was stale, so nothing about the world could be
+  // checked without a working GPU. Only the draw call needs one.
   updateRibbons();
   updateWarp(drive, speed, ship.x, ship.y);
   crawl.update(drive, corridorX, corridorY);
@@ -1220,6 +1257,14 @@ function frame(now) {
 
   const span = PER * S;
   for (const b of boards) {
+    if (b === zoomBoard && zoomT > 0.02) {
+      // Held. Without this the conveyor keeps sliding it toward the camera and
+      // the "zoom" is really the sign arriving on its own -- which looks the
+      // same for half a second and then flies past you mid-read.
+      b.grp.lookAt(camera.position);
+      paintSign(b, b.m);
+      continue;
+    }
     const off = b.i * S + (b.side > 0 ? 0 : S / 2);
     const z = -(((off - drive) % span + span) % span) + 60;
     const d = Math.max(0, -z);
@@ -1276,13 +1321,27 @@ function frame(now) {
   // out makes a panel less than half the frame across. Measured at 582x343 in
   // a 1280x720 view before the dolly, 1046x606 after -- the geometry did not
   // change, the distance to it did.
-  let camY = 46 + ship.y, camZ = 40;
-  if (readPitch > 0.001) {
+  let camX = ship.x, camY = 46 + ship.y, camZ = 40;
+  // BINOCULARS. The sign holds station and the eye closes on it, until the
+  // billboard is the frame. It is the same idea as the road folding -- the
+  // thing you clicked becomes the page -- but a sign is already a flat panel
+  // facing you, so it needs no morph at all: it only needs to be near.
+  if (zoomT > 0.001 && zoomBoard) {
+    zoomBoard.grp.getWorldPosition(_zp);
+    const want = 62 + 150 * (1 - zoomT);      // how far in front of it to stop
+    // X TOO. Signs hang BESIDE the road, so closing only in y and z parked the
+    // eye a couple of hundred units to one side of the billboard -- near it in
+    // depth, nowhere near it in fact, and the sign got smaller on approach
+    // because the approach was never toward the sign.
+    camX += (_zp.x - camX) * zoomT;
+    camY += (_zp.y - camY) * zoomT;
+    camZ += ((_zp.z + want) - camZ) * zoomT;
+  } else if (readPitch > 0.001) {
     readCentre();
     camY += (_rc.y - camY) * readPitch;
     camZ += ((_rc.z + READ_DIST) - camZ) * readPitch;
   }
-  camera.position.set(ship.x, camY, camZ);
+  camera.position.set(camX, camY, camZ);
   camera.rotation.z = ship.roll;
   // Flying, the eye looks down the road. Reading, it looks AT the standing
   // surface -- eased to the same measured centre the DOM panel is pinned to,
@@ -1296,8 +1355,16 @@ function frame(now) {
     ty += (_rc.y - ty) * readPitch;
     tz += (_rc.z - tz) * readPitch;
   }
+  // Look AT the sign the whole way in, so the approach reads as a closing
+  // rather than a drift that happens to end near it.
+  if (zoomT > 0.001 && zoomBoard) {
+    zoomBoard.grp.getWorldPosition(_zp);
+    tx += (_zp.x - tx) * zoomT;
+    ty += (_zp.y - ty) * zoomT;
+    tz += (_zp.z - tz) * zoomT;
+  }
   camera.lookAt(tx, ty, tz);
-  camera.rotation.z = ship.roll;            // lookAt clears roll; reapply
+  camera.rotation.z = ship.roll * (1 - zoomT);   // lookAt clears roll; reapply
 
   // looking down tilts the eye toward the console; reading overrides it and
   // brings the eye level, because you have stopped to look at something ahead
@@ -1305,7 +1372,7 @@ function frame(now) {
                     : (readSource === 'dash' && reading !== null) ? 1
                     : cockpit.lookTarget) - cockpit.look) * Math.min(1, dt * 4);
 
-  renderer.render(scene, camera);
+  if (!noGL) renderer.render(scene, camera);
 
   // Read the frame back the moment it exists. The drawing buffer is not
   // preserved, so anything asked for later gets a cleared buffer -- which is
@@ -1313,7 +1380,7 @@ function frame(now) {
   // the wrong hook. §15's M2 proof used this same trick; this just makes it
   // callable, so the animation can be WATCHED rather than inferred from its
   // endpoints.
-  if (grabWant) {
+  if (grabWant && !noGL) {
     const [gc, gr] = grabWant; grabWant = null;
     const gl = renderer.getContext();
     // Reused. A fresh Uint8Array per grab is 3.7 MB at 1280x720, and the point
@@ -1342,7 +1409,6 @@ function frame(now) {
       rows.push(line);
     }
     grabOut = { at: +readPitch.toFixed(2), rows };
-  }
   } else if (grabWant) {
     // Asked to watch a frame that cannot be drawn. Say so rather than hanging
     // on a promise that will time out in 20 seconds with no reason given.
@@ -1378,6 +1444,7 @@ function frame(now) {
     screens: cockpit.screens, tv: cockpit.tv,
     firing: cockpit.firing, result: cockpit.result,
     morph: morphRect(), morphT,
+    hover: hoverHit, hoverT,
   });
   document.getElementById('mp').textContent = Math.round(shipM).toLocaleString();
 }
@@ -1398,12 +1465,14 @@ function placeRead() {
   // Whichever surface opened, the panel is pinned to IT. `open` is the larger
   // of the two curves so closing plays backwards rather than snapping the page
   // away while the thing it came out of is still moving.
-  const open = Math.max(readPitch, morphT);
+  const open = Math.max(readPitch, morphT, zoomT);
   readEl.classList.toggle('on', reading !== null || open > 0.004);
   readEl.style.background = 'rgba(3,4,10,' + (0.45 * open).toFixed(3) + ')';
   if (open < 0.004 && reading === null) { box.style.display = 'none'; return; }
   const m = morphRect();
-  const r = m ? designToClient(m) : readRect();
+  const r = m ? designToClient(m)
+          : (readSource === 'sign') ? signRect()
+          : readRect();
   if (!r) { box.style.display = 'none'; return; }
   // Behind the camera, or degenerate: project() wraps the sign of x/y when a
   // corner is behind the eye, which turns the rect inside out. Rather than
@@ -1510,7 +1579,14 @@ let readSource = 'road';
 let readPitch = 0;             // road fold: 0 flying, 1 upright; eased
 let morphT = 0;                // instrument grow: 0 instrument, 1 page
 let morphFrom = null;          // the design-space rect it grew out of
-let holdT = 0;                 // flight hold, shared by both routes
+let lastMorphKey = null;       // which instrument the current plate belongs to
+// What the pointer is over, and how far the hover animation has run. Eased
+// rather than switched: an instrument that snaps to its hover size reads as a
+// glitch, and the pointer crossing a rack of seven would strobe.
+let hoverHit = null, hoverT = 0;
+let holdT = 0;                 // flight hold, shared by every route
+let zoomT = 0;                 // sign zoom: 0 flying past, 1 filling the view
+let zoomBoard = null;          // the billboard being closed on
 
 function readTitle(row, m) {
   if (!row) return 'Milepost ' + m + ' — nothing recorded here';
@@ -1534,16 +1610,40 @@ function readTitle(row, m) {
 //            through /act, the ones without are console pages and say so
 let inspectToken = 0;
 
-async function openInspect(kind, name, lane, from) {
+// `board` present means a BILLBOARD opened this, so the eye closes on the
+// sign instead of the dash growing a plate. Three routes, one panel.
+async function openInspect(kind, name, lane, from, board) {
   const token = ++inspectToken;
   reading = 'inspect:' + kind + ':' + (name || '');
   // An instrument opened it, so the instrument becomes the page. Without a
   // source rect there is nothing to grow FROM, and the road is the wrong
   // answer -- fall back to the middle of the dash rather than folding a road
   // nobody clicked.
+  if (board) {
+    readSource = 'sign';
+    zoomBoard = board;
+    morphT = 0; morphFrom = null; lastMorphKey = null; readPitch = 0;
+    return fillInspect(kind, name, lane, token);
+  }
   readSource = 'dash';
+  zoomBoard = null;
+  // SNAP the other route shut. Easing it down instead meant a dash read that
+  // followed a road read had the road still standing while the plate grew --
+  // two panels on screen at once, which is exactly what "multiple windows are
+  // opening" looks like. Only one surface is the page at a time.
+  readPitch = 0;
   morphFrom = from || { x: DESIGN.w / 2 - 90, y: DESIGN.h / 2 - 60,
                         w: 180, h: 120, r: 12 };
+  // Re-opening from a DIFFERENT instrument restarts the grow from that one,
+  // rather than sliding the old plate across to the new dial.
+  if (morphT > 0.02 && lastMorphKey !== (kind + ':' + (name || ''))) morphT = 0;
+  lastMorphKey = kind + ':' + (name || '');
+  return fillInspect(kind, name, lane, token);
+}
+
+// Fetch and render, shared by all three routes -- the surface that opened it
+// changes the ANIMATION, never the contents.
+async function fillInspect(kind, name, lane, token) {
   const box = document.getElementById('readbox');
   box.classList.add('inspect');
   document.getElementById('readm').textContent = name || kind;
@@ -1661,7 +1761,8 @@ function openConsole(a) {
 function openReading(m) {
   reading = m;
   readSource = 'road';
-  morphFrom = null;
+  morphT = 0; morphFrom = null; lastMorphKey = null;   // see openInspect
+  zoomBoard = null;
   document.getElementById('readbox').classList.remove('inspect');
   const row = journal.get(m) || null;
   document.getElementById('readm').textContent = '№ ' + m;
@@ -2365,7 +2466,7 @@ dashCanvas.addEventListener('click', ev => {
       // change -- §7. Opening the milepost for it showed "nothing recorded
       // here", which is true and useless. The lane is what the sign is about.
       const row = journal.get(m);
-      if (!row || row.kind === 'quiet') openInspect('lane');
+      if (!row || row.kind === 'quiet') openInspect('lane', null, null, null, boardAt(m));
       else openReading(m);
     }
     return;
@@ -2417,10 +2518,13 @@ dashCanvas.addEventListener('mousemove', ev => {
   // A clickable road with a default cursor is a feature nobody finds. The
   // raycast is 18 panels and 3 ribbons, which is cheaper than the hitTest
   // above it, so it can run on every move.
+  const key = h => h ? h.kind + ':' + (h.name || h.index || '') : null;
+  if (key(hit) !== key(hoverHit)) { hoverHit = hit; hoverT = 0; }
   dashCanvas.style.cursor = hit ? 'pointer'
     : (reading === null && pickAt(ev.clientX, ev.clientY) !== null)
       ? 'zoom-in' : 'default';
 });
+dashCanvas.addEventListener('mouseleave', () => { hoverHit = null; });
 
 // Keyboard still works, but only with focus -- so take it, and take it back
 // whenever the pointer returns to the world.

@@ -186,7 +186,7 @@ function tube(c, x, y, w, h, v, bar, name) {
   c.fillText(name.toUpperCase(), x + r, gy + h + 16);
 }
 
-function tubeRack(c, gauges, selected) {
+function tubeRack(c, gauges, selected, hover, hoverT) {
   const x0 = 982, base = 790, span = 30 * (13 + 8) - 8;
   // base+16 (the labels) must clear the wheel rim at ~809, and
   // base-th (the tube tops) must stay below the dash lip at ~713.
@@ -204,11 +204,19 @@ function tubeRack(c, gauges, selected) {
     const v = typeof g.value === 'number' ? g.value : null;
     // labels are the full rating name; the slot is sized so they fit
     const x = x0 + i * slot;
+    // A hovered tube rises out of the rack. Small, and eased by the caller, so
+    // it reads as the tube answering rather than as the layout jumping.
+    // A hovered tube rises out of the rack. save/restore is not optional: an
+    // unbalanced translate here shifts every instrument drawn after it.
+    const lift = (name === hover) ? 9 * (hoverT || 0) : 0;
+    c.save();
+    if (lift) c.translate(0, -lift);
     if (name === selected) {
       c.strokeStyle = P.accent; c.lineWidth = 2;
       c.strokeRect(x - 5, base - th - 6, tw + 10, th + 30);
     }
     tube(c, x, base - th, tw, th, v, g.bar, name.slice(0, 9));
+    c.restore();
   });
 }
 
@@ -417,14 +425,20 @@ export function drawDash(c, W, H, st) {
   c.globalAlpha = 0.5; c.stroke(); c.globalAlpha = 1;
 
   // BASS became EVIDENCE; DRIVE keeps its place and reads real speed.
-  gauge(c, 176, 892, 122, st.evidence, 'EVIDENCE');
-  gauge(c, 1744, 892, 122, st.speedNorm, 'DRIVE');
+  // Hovering a dial swells it. Both of these are clickable and neither looked
+  // it -- a control that does something on click has to say so on approach.
+  const hv = st.hover || {}, ht = st.hoverT || 0;
+  const dialR = which => 122 * (1 + (hv.kind === 'gauge' && hv.name === which
+                                     ? 0.09 * ht : 0));
+  gauge(c, 176, 892, dialR('evidence'), st.evidence, 'EVIDENCE');
+  gauge(c, 1744, 892, dialR('drive'), st.speedNorm, 'DRIVE');
   c.fillStyle = P.accent; c.font = '700 30px Arial'; c.textAlign = 'center';
   c.fillText((st.speed || 0).toFixed(1), 1744, 1004);
   c.fillStyle = 'rgba(255,255,255,0.5)'; c.font = '600 13px Arial';
   c.fillText('UNITS/SEC', 1744, 1024);
 
-  tubeRack(c, st.gauges, st.tube);
+  tubeRack(c, st.gauges, st.tube,
+           (st.hover || {}).kind === 'tube' ? st.hover.name : null, st.hoverT || 0);
   wheel(c, 1246, 1016, 192, st.roll || 0);
   drawMonitor(c, monRect(look, (st.actions || []).length, !!st.tv), st, frameI);
 
