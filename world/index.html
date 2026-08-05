@@ -204,6 +204,32 @@
              background:rgba(45,226,230,.10); }
   .act.nav { border-style:dashed; color:#9aa2bd; }
 
+  /* THE PANEL IS THE ADVERT. Same field, same palette, same heavy face as
+     sign.js paints on the billboard -- #0d0a06 ground, a 16px #F2C14E rule,
+     the amber kicker over white Arial Black. You closed on a specific sign and
+     what opens has to still be that sign, only near enough to read and act on.
+     Rendering the house style here would make the flight a bait and switch. */
+  #readbox.ad { background:#0d0a06; border:0;
+                box-shadow:inset 0 0 0 13px #F2C14E, 0 24px 80px rgba(0,0,0,.8); }
+  #readbox.ad #readhd { background:transparent; border-bottom:0;
+                        padding:26px 34px 6px; }
+  #readbox.ad #readhd .m { color:#C8862A; font:700 20px Arial; letter-spacing:.05em; }
+  #readbox.ad #readhd .k { color:#C8862A; font:700 20px Arial; }
+  #readbox.ad #readhd .at { color:#F2C14E; font:700 15px Arial; letter-spacing:.16em; }
+  #readbox.ad #readbody { max-height:none; flex:1 1 auto; padding:4px 34px 18px;
+                          text-align:center; }
+  #readbox.ad .adkick { color:#F2C14E; font:700 17px Arial; letter-spacing:.16em;
+                        margin:0 0 14px; }
+  #readbox.ad .adbody { color:#fff; font:900 30px/1.22 "Arial Black",Arial;
+                        margin:0 0 6px; }
+  #readbox.ad .sec { color:#C8862A; text-align:left; }
+  #readbox.ad .rec { border-top:1px solid rgba(242,193,78,.22); text-align:left; }
+  #readbox.ad .rt { color:#F2C14E; font:700 11px Arial; letter-spacing:.14em;
+                    text-transform:uppercase; }
+  #readbox.ad .rm { color:#e8e2d0; }
+  #readbox.ad #readchat, #readbox.ad #readsay { background:rgba(0,0,0,.30);
+                        border-top:1px solid rgba(242,193,78,.30); }
+
   #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
               flex:1 1 auto; min-height:0; overflow:auto; padding:12px 20px; }
   #readchat .cm { font:400 14px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
@@ -298,7 +324,7 @@
 
 <script type="module">
 import * as THREE from './assets/three.module.js';
-import { paintSign as drawSign, paintAd, SIGN_W, SIGN_H } from './sign.js';
+import { paintSign as drawSign, paintAd, AD_FIELDS, SIGN_W, SIGN_H } from './sign.js';
 import { makeStars, makePlanets, makeWarp } from './space.js';
 import { drawDash, tvRect, hitTest, sourceRect, lerpRect, drawMorph,
          PANEL as MORPH_PANEL, DESIGN } from './dash.js';
@@ -1122,11 +1148,21 @@ window.__src = (k, n) => sourceRect(k, n, {
 window.__inspect = (kind, name, lane, from) => openInspect(kind, name, lane, from);
 window.__openReading = m => openReading(m);
 window.__zoomSign = m => openInspect('lane', null, null, null, boardAt(m));
+window.__row = m => journal.get(m) || null;
+window.__clickSign = m => openSign(boardAt(m));
 window.__read = () => ({
   reading, source: readSource, morphT: +morphT.toFixed(3),
   zoomT: +zoomT.toFixed(3), hoverT: +hoverT.toFixed(3),
   hover: hoverHit && (hoverHit.kind + ':' + (hoverHit.name || hoverHit.index || '')),
   zoomBoard: zoomBoard ? zoomBoard.m : null,
+  zoomD0: +zoomD0.toFixed(1),
+  signPos: zoomBoard ? (() => { const v = new THREE.Vector3();
+      zoomBoard.grp.getWorldPosition(v);
+      return { at: [v.x, v.y, v.z].map(n => +n.toFixed(1)),
+               dist: +camera.position.distanceTo(v).toFixed(1),
+               dz: +(camera.position.z - v.z).toFixed(1),
+               panel: (p => [p.width, p.height])(zoomBoard.grp.children[1].geometry.parameters) };
+    })() : null,
   signRect: (readSource === 'sign') ? signRect() : null,
   morph: morphRect(), morphClient: morphRect() && designToClient(morphRect()),
   pitch: +readPitch.toFixed(3), rect: readRect(),
@@ -1328,14 +1364,39 @@ function frame(now) {
   // facing you, so it needs no morph at all: it only needs to be near.
   if (zoomT > 0.001 && zoomBoard) {
     zoomBoard.grp.getWorldPosition(_zp);
-    const want = 62 + 150 * (1 - zoomT);      // how far in front of it to stop
-    // X TOO. Signs hang BESIDE the road, so closing only in y and z parked the
-    // eye a couple of hundred units to one side of the billboard -- near it in
-    // depth, nowhere near it in fact, and the sign got smaller on approach
-    // because the approach was never toward the sign.
-    camX += (_zp.x - camX) * zoomT;
-    camY += (_zp.y - camY) * zoomT;
-    camZ += ((_zp.z + want) - camZ) * zoomT;
+    // Distance decays GEOMETRICALLY, not linearly. Apparent size goes as 1/d,
+    // so a straight lerp on distance leaves the sign tiny for most of the
+    // flight and then explodes in the last fifth -- which is the jump cut it
+    // felt like. Measured on the linear version: 65 -> 248 -> 1113 px wide.
+    // Halving the gap each equal step of zoomT makes the growth read even.
+    // Where to stop is DERIVED, not picked. A fixed 62 units put the sign at
+    // 1375px across in a 1280px frame -- flown past the point of reading it.
+    // This solves for the distance that makes the billboard fill FILL of the
+    // frame on its tighter axis, so it stays whole however the window is
+    // shaped and however PANEL_W/H change.
+    const FILL = 0.84;
+    const tanV = Math.tan(camera.fov * Math.PI / 360);
+    const stop = Math.max((PANEL_H / 2) / (tanV * FILL),
+                          (PANEL_W / 2) / (tanV * camera.aspect * FILL));
+    if (!zoomD0) zoomD0 = Math.max(stop * 1.2, Math.abs(camZ - _zp.z));
+    const want = stop * Math.pow(zoomD0 / stop, 1 - zoomT);
+    // FLY THE SHIP AT IT, and bank into the turn.
+    //
+    // Moving the camera alone was a disembodied drift: the cockpit stayed
+    // level and square while the world slid sideways. Signs hang BESIDE the
+    // road, so getting to one is a lateral move, and a lateral move in a ship
+    // is a roll. Driving ship.x/ship.y means the HUD, the canopy and the
+    // corridor walls all agree that you left the middle of the road.
+    const wasX = ship.x;
+    ship.x += (_zp.x - ship.x) * zoomT;
+    ship.y += ((_zp.y - 46) - ship.y) * zoomT;
+    // Bank out of the actual lateral rate, so the roll is a readout of the
+    // movement rather than an animation played alongside it -- the same rule
+    // steer() follows for the road.
+    const bank = Math.max(-0.5, Math.min(0.5, (ship.x - wasX) * 0.035));
+    ship.roll += (bank - ship.roll) * Math.min(1, dt * 4);
+    camX = ship.x; camY = 46 + ship.y;
+    camZ = _zp.z + want;
   } else if (readPitch > 0.001) {
     readCentre();
     camY += (_rc.y - camY) * readPitch;
@@ -1364,7 +1425,7 @@ function frame(now) {
     tz += (_zp.z - tz) * zoomT;
   }
   camera.lookAt(tx, ty, tz);
-  camera.rotation.z = ship.roll * (1 - zoomT);   // lookAt clears roll; reapply
+  camera.rotation.z = ship.roll;            // lookAt clears roll; reapply
 
   // looking down tilts the eye toward the console; reading overrides it and
   // brings the eye level, because you have stopped to look at something ahead
@@ -1587,6 +1648,7 @@ let hoverHit = null, hoverT = 0;
 let holdT = 0;                 // flight hold, shared by every route
 let zoomT = 0;                 // sign zoom: 0 flying past, 1 filling the view
 let zoomBoard = null;          // the billboard being closed on
+let zoomD0 = 0;                // how far away it was when the flight started
 
 function readTitle(row, m) {
   if (!row) return 'Milepost ' + m + ' — nothing recorded here';
@@ -1610,8 +1672,69 @@ function readTitle(row, m) {
 //            through /act, the ones without are console pages and say so
 let inspectToken = 0;
 
-// `board` present means a BILLBOARD opened this, so the eye closes on the
-// sign instead of the dash growing a plate. Three routes, one panel.
+// A billboard is a lane's authored direction, so it opens the lane -- but the
+// PANEL is dressed as the sign it came from, because you clicked a sign and
+// what you should get is that sign, closer.
+function openSign(board) {
+  const lane = cockpit.lane || (world && world.car && world.car.lane) || null;
+  const dir = ((world && world.directions) || {})[lane] || null;
+  const row = journal.get(board.m);
+  const isAd = (!row || row.kind === 'quiet') && dir;
+  document.getElementById('readbox').classList.toggle('ad', !!isAd);
+  if (isAd) return openAd(board, lane, dir);
+  document.getElementById('readbox').classList.remove('ad');
+  return openInspect('lane', null, null, null, board);
+}
+
+// `board` present means a BILLBOARD opened this, so the ship flies to the sign
+// instead of the dash growing a plate. Three routes, one panel.
+// The advert, at reading size. Same field, same kicker, same palette -- the
+// only thing that changed is that you can read it and act on it. Rendering
+// something ELSE here would make the flight a bait and switch: you closed on a
+// specific sentence and it has to still be the thing in front of you.
+async function openAd(board, lane, dir) {
+  const token = ++inspectToken;
+  reading = 'sign:' + board.m;
+  readSource = 'sign';
+  zoomBoard = board;
+  morphT = 0; morphFrom = null; lastMorphKey = null; readPitch = 0; zoomD0 = 0;
+
+  const have = AD_FIELDS.filter(([k]) => dir[k]);
+  const [key, kicker] = have.length
+    ? have[Math.abs(board.m) % have.length] : ['thesis', 'THE BET'];
+  document.getElementById('readm').textContent = 'MILE ' + board.m.toLocaleString();
+  document.getElementById('readk').textContent = String(lane || '').toUpperCase();
+  document.getElementById('readat').textContent = kicker;
+
+  const body = document.getElementById('readbody');
+  body.innerHTML = '';
+  const kick = document.createElement('div'); kick.className = 'adkick';
+  kick.textContent = kicker;
+  const said = document.createElement('div'); said.className = 'adbody';
+  said.textContent = String(dir[key]);
+  body.appendChild(kick); body.appendChild(said);
+
+  // The rest of the lane's direction, under the one the sign happens to be
+  // showing -- the sign can only carry one field at a time, and standing in
+  // front of it is the moment the others are worth having.
+  const more = have.filter(([k]) => k !== key);
+  if (more.length) {
+    const sec = document.createElement('div'); sec.className = 'sec';
+    sec.textContent = 'the rest of this lane\u2019s direction';
+    body.appendChild(sec);
+    for (const [k, label] of more) {
+      const el = document.createElement('div'); el.className = 'rec';
+      const t = document.createElement('div'); t.className = 'rt';
+      t.textContent = label;
+      const v = document.createElement('div'); v.className = 'rm';
+      v.textContent = String(dir[k]);
+      el.appendChild(t); el.appendChild(v); body.appendChild(el);
+    }
+  }
+  loadReadChat();
+  if (token !== inspectToken) return;
+}
+
 async function openInspect(kind, name, lane, from, board) {
   const token = ++inspectToken;
   reading = 'inspect:' + kind + ':' + (name || '');
@@ -1622,7 +1745,7 @@ async function openInspect(kind, name, lane, from, board) {
   if (board) {
     readSource = 'sign';
     zoomBoard = board;
-    morphT = 0; morphFrom = null; lastMorphKey = null; readPitch = 0;
+    morphT = 0; morphFrom = null; lastMorphKey = null; readPitch = 0; zoomD0 = 0;
     return fillInspect(kind, name, lane, token);
   }
   readSource = 'dash';
@@ -1997,7 +2120,11 @@ function pickAt(clientX, clientY) {
   const hitSign = ray.intersectObjects(panels, false)[0];
   if (hitSign) {
     const b = boards.find(x => x.grp.children[1] === hitSign.object);
-    if (b && b.m !== null) return b.m;
+    // The BOARD, not just its number. Returning a bare milepost meant the
+    // caller had to guess whether a sign or the tarmac had been hit -- and it
+    // guessed by looking up the journal row, so a sign whose row happened to
+    // carry a change folded the road instead of flying to the sign.
+    if (b && b.m !== null) return { m: b.m, board: b };
   }
   // The ribbon is a conveyor: its positions are rewritten in place every
   // frame, so three.js's CACHED bounding sphere describes where the road was
@@ -2006,7 +2133,7 @@ function pickAt(clientX, clientY) {
   // -- three meshes of 194 vertices, only on a click or a pointer move.
   for (const r of ribbons) r.g.boundingSphere = null;
   if (ray.intersectObjects(ribbons.map(r => r.mesh), false).length)
-    return Math.round(shipM);
+    return { m: Math.round(shipM), board: null };
   return null;
 }
 
@@ -2460,14 +2587,13 @@ dashCanvas.addEventListener('click', ev => {
   if (!hit) {
     // Nothing on the dashboard: the click was meant for the world behind it.
     if (reading === null) {
-      const m = pickAt(ev.clientX, ev.clientY);
-      if (m === null) return;
-      // An ADVERTISEMENT sign carries the lane's authored direction, not a
-      // change -- §7. Opening the milepost for it showed "nothing recorded
-      // here", which is true and useless. The lane is what the sign is about.
-      const row = journal.get(m);
-      if (!row || row.kind === 'quiet') openInspect('lane', null, null, null, boardAt(m));
-      else openReading(m);
+      const p = pickAt(ev.clientX, ev.clientY);
+      if (!p) return;
+      // A SIGN is flown to; the ROAD is folded. Nothing else decides it -- the
+      // surface you clicked is the surface that opens, and looking up the
+      // journal row to choose was the bug that folded the road on a billboard.
+      if (p.board) openSign(p.board);
+      else openReading(p.m);
     }
     return;
   }
@@ -2521,7 +2647,7 @@ dashCanvas.addEventListener('mousemove', ev => {
   const key = h => h ? h.kind + ':' + (h.name || h.index || '') : null;
   if (key(hit) !== key(hoverHit)) { hoverHit = hit; hoverT = 0; }
   dashCanvas.style.cursor = hit ? 'pointer'
-    : (reading === null && pickAt(ev.clientX, ev.clientY) !== null)
+    : (reading === null && pickAt(ev.clientX, ev.clientY))
       ? 'zoom-in' : 'default';
 });
 dashCanvas.addEventListener('mouseleave', () => { hoverHit = null; });
