@@ -149,17 +149,27 @@
   #readx { cursor:pointer; font:700 15px Arial; color:#7f8aa6; padding:0 4px; }
   #readx:hover { color:#FF5DA2; }
 
-  /* The panel is only as tall as the road it is written on, so the body takes
-     what is left and scrolls. `min-height:0` is load-bearing: without it a
-     flex child refuses to shrink below its content and the panel grows past
-     the surface instead of scrolling inside it. */
-  #readbody { padding:16px 20px; overflow:auto; flex:1 1 auto; min-height:0; }
-  #readbody h2 { margin:0 0 12px; font:700 21px/1.35 Inter,Helvetica,Arial;
+  /* The metadata is the SMALLEST thing here, not the biggest.
+     As a two-column definition list it ate half the panel's height on a row
+     with six fields, pushing the conversation -- the part you came to read and
+     the part you can reply to -- into a letterbox. It is now a wrapped strip of
+     key/value chips that takes the height it needs and caps out at a quarter of
+     the panel. */
+  #readbody { padding:12px 20px 13px; overflow:auto;
+              flex:0 1 auto; min-height:0; max-height:26%; }
+  #readbody h2 { margin:0 0 9px; font:700 17px/1.3 Inter,Helvetica,Arial;
                  color:#f3ead4; letter-spacing:0; }
-  #readbody dl { margin:0; display:grid; grid-template-columns:auto 1fr;
-                 gap:6px 16px; font:400 14px/1.6 ui-monospace,Menlo,monospace; }
-  #readbody dt { color:#7f8aa6; }
-  #readbody dd { margin:0; color:#cfd6ea; word-break:break-all; }
+  #readbody dl { margin:0; display:flex; flex-wrap:wrap; gap:5px 7px; }
+  #readbody .f { display:inline-flex; align-items:baseline; gap:6px;
+                 background:rgba(45,226,230,.07); border-radius:5px;
+                 padding:3px 8px; max-width:100%;
+                 font:400 12px/1.45 ui-monospace,Menlo,monospace; }
+  #readbody .f b { font:700 10px Arial; letter-spacing:.09em; color:#7f8aa6;
+                   text-transform:uppercase; }
+  #readbody .f span { color:#cfd6ea; overflow:hidden; text-overflow:ellipsis;
+                      white-space:nowrap; max-width:34ch; }
+  /* The briefing gets the room the metadata used to take. */
+  #readchat { flex:1 1 auto; }
 
   #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
               flex:0 1 38%; min-height:0; overflow:auto; padding:12px 20px; }
@@ -480,16 +490,36 @@ function makeRibbon(color, x0, x1, yLift, opacity) {
 }
 const Z0 = 60, Z1 = -(L + 600);
 function updateRibbons() {
+  // MORPHING INTO THE PAGE.
+  //
+  // Standing the road up was only half of it: folded, it was still a road --
+  // kilometres long, curved, vanishing to a point, with a panel pinned over
+  // the part of it you could see. So the same `readPitch` that swings the
+  // hinge also collapses the whole span into the reading band and flattens
+  // the curvature out of it. At pitch 1 the deck IS the rectangle the DOM
+  // panel is measured from, edge for edge, because both are computed from
+  // READ_Z0/READ_Z1 and CORRIDOR_HALF.
+  //
+  // Done here rather than with a second geometry and a crossfade: the
+  // conveyor already rewrites every vertex every frame, so a morph costs one
+  // lerp per vertex and cannot desynchronise from the road it is morphing.
+  const k = readPitch;
   for (const rb of ribbons) {
     const p = rb.g.attributes.position.array;
     for (let s = 0; s <= RIB_SEG; s++) {
       const t = s / RIB_SEG, z = Z0 + (Z1 - Z0) * t;
       const d = Math.max(0, -z);
-      const cx = corridorX(d), cy = corridorY(d) + rb.yLift, o = s * 6;
-      p[o]     = rb.x0 + cx; p[o+1] = cy; p[o+2] = z;
-      p[o+3]   = rb.x1 + cx; p[o+4] = cy; p[o+5] = z;
+      const cx = corridorX(d) * (1 - k), o = s * 6;
+      const cy = (corridorY(d) + rb.yLift) * (1 - k) + rb.yLift * k;
+      // The band is walked by the SAME t, so the road does not telescope --
+      // every segment keeps its neighbours and the surface stays continuous
+      // all the way in.
+      const zz = z + ((READ_Z0 + (READ_Z1 - READ_Z0) * t) - z) * k;
+      p[o]     = rb.x0 + cx; p[o+1] = cy; p[o+2] = zz;
+      p[o+3]   = rb.x1 + cx; p[o+4] = cy; p[o+5] = zz;
     }
     rb.g.attributes.position.needsUpdate = true;
+    rb.g.boundingSphere = null;      // it just changed shape, not only pose
   }
 }
 // deck, then inner glow lanes, then bright edge rails -- painter's order by lift
@@ -949,6 +979,20 @@ window.__read = () => ({
   hinge: +roadHinge.rotation.x.toFixed(3), view: [lastW, lastH],
   cam: [camera.position.x, camera.position.y, camera.position.z].map(n => +n.toFixed(1)),
   dist: READ_DIST, angle: READ_ANGLE, band: [READ_Z0, READ_Z1],
+  // The deck's own extent, straight off the vertex buffer. At pitch 1 it must
+  // equal the band and the corridor width, because that is what "the road IS
+  // the page" has to mean if it means anything measurable.
+  deck: (() => {
+    const p = ribbons[0].g.attributes.position.array;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity,
+        z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      x0 = Math.min(x0, p[i]);     x1 = Math.max(x1, p[i]);
+      y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]);
+      z0 = Math.min(z0, p[i + 2]); z1 = Math.max(z1, p[i + 2]);
+    }
+    return [x0, x1, y0, y1, z0, z1].map(n => +n.toFixed(1));
+  })(),
 });
 
 function readRect() {
@@ -1040,6 +1084,13 @@ function frame(now) {
   // The signs are beside the road, not on it, so they do not ride the hinge --
   // they fade instead. Leaving them hanging in front of a wall of text is the
   // one arrangement that reads as a bug rather than as a transition.
+  // The centreline dashes and the crawl morph along with the deck, which means
+  // they bunch up into the band as it closes. Fade them: a stack of 46 dashes
+  // and a column of narration behind the page is texture, not information.
+  dashMat.transparent = true;
+  dashMat.opacity = 1 - readPitch;
+  crawl.mesh.material.opacity = 1 - readPitch;
+
   const wantClear = readPitch > 0.002;
   for (const b of boards) {
     const pm = b.grp.children[1].material, gm = b.grp.children[0].material;
@@ -1255,9 +1306,12 @@ function openReading(m) {
   const dl = document.createElement('dl');
   const put = (k, v) => {
     if (v === null || v === undefined || v === '') return;
-    const dt = document.createElement('dt'); dt.textContent = k;
-    const dd = document.createElement('dd'); dd.textContent = String(v);
-    dl.appendChild(dt); dl.appendChild(dd);
+    const f = document.createElement('div'); f.className = 'f';
+    const b = document.createElement('b'); b.textContent = k;
+    const sp = document.createElement('span');
+    sp.textContent = String(v);
+    sp.title = String(v);          // the chip elides; the tooltip does not
+    f.appendChild(b); f.appendChild(sp); dl.appendChild(f);
   };
   if (row) {
     put('lane', row.lane);

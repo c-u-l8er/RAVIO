@@ -1536,6 +1536,59 @@ the ship's own 366, sky picked nothing; `drive` advanced **7.35 flying, 0.113 re
 6.71 on resume**; a line sent from the cockpit reached the briefer and its answer came
 back into the pane 15 s later.
 
+#### The road IS the page — the hinge and the morph
+
+The first version was a modal box over the scene, which is not what a world should do
+with its own surface. Two nested groups fix it: `roadWorld` cancels the hinge's offset so
+every vertex goes on being written in the world coordinates the conveyor already
+computes — `updateRibbons()` and `crawl.update()` do not know the hinge exists — and
+`roadHinge` rotates ribbons, dashes and the narration crawl about a line just ahead of
+the ship. The crawl comes with it, so narration lying on the tarmac becomes readable in
+place.
+
+Standing it up was only half. Folded, it was still a *road*: kilometres long, curved,
+vanishing to a point, with a panel pinned over the visible part. So the same `readPitch`
+also collapses the span into the reading band and flattens the curvature out of it,
+one lerp per vertex inside the conveyor that was rewriting them anyway — a morph that
+cannot desynchronise from the road it is morphing.
+
+Measured off the vertex buffer:
+
+| `readPitch` | deck z-extent | deck y |
+|---:|---|---|
+| 0 | −3300 → 60 | −21.8 → 0 |
+| 0.578 | −1683 → −148 | −8.3 → 0 |
+| 0.998 | **−506.7 → −299.1** | **0 → 0** |
+
+The band is `−300 … −500` and the corridor is ±90, so at rest the deck *is* the rectangle
+`placeRead()` measures — both are computed from `READ_Z0`/`READ_Z1`/`CORRIDOR_HALF`.
+Signs fade rather than fold (they are beside the road, not on it); dashes and crawl fade
+because they bunch into the band as it closes.
+
+**The four constants were swept, not chosen.** `__tuneRead()` walks angle, band length and
+dolly distance while `__read().rect` reports what each combination projects to — the only
+way to tune a surface in a pane that cannot be screenshotted. Three results worth keeping:
+
+- The first band (`z −90…−430`) put its near edge at the camera's feet once folded:
+  **1472×934 in a 1280×720 view**, near corners projecting to y=1138. The band must be
+  mid-road.
+- **The ship has to close on the surface as it folds.** Standing the road up 300 units out
+  is honest and gives a panel less than half the frame across, because a road is a strip
+  180 units wide: **582×343 before the dolly, 803×657 after.** The geometry did not change,
+  the distance to it did.
+- It will never be full-bleed, and no tuning changes that — the shape of the panel is the
+  shape of the road. The viewport clamp is therefore a constraint, not a guard.
+
+**A measurement that lied, and why.** An early sweep reported the dolly having no effect
+at all. It sampled every 90 ms in a backgrounded tab rendering at **1 fps**, so most
+samples read a frame that had never been posed. Measurements have to outlast a frame, and
+this one looked exactly like a broken feature.
+
+**Metadata is the smallest thing in the panel, not the biggest.** As a two-column
+definition list it took **34%** of the panel height on a six-field row and letterboxed the
+conversation. As a wrapped strip of key/value chips it takes **15%**, and the briefing went
+from 187 px to 223 px — 43% of the panel.
+
 **Three defects found by building it**, all in code that had been working:
 
 1. **`ribbons` held `{g, x0, x1, yLift}` — the mesh was built inline and dropped on the
