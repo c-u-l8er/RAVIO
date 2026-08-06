@@ -975,7 +975,7 @@ addEventListener('keydown', e => {
       cockpit.tube = t; queueSave();
       openInspect('rating', t, null, sourceRect('tube', t, {
         gauges: gaugesFor(cockpit.lane), look: cockpit.look,
-        actions: cockpit.actions, tv: cockpit.tv }));
+        actions: cockpit.actions, tv: tvShowing() }));
     }
   }
   // PageUp/PageDown are HELD, not tapped: they feed the same acceleration model
@@ -1145,6 +1145,22 @@ function panelTarget() {
            r: 22 };
 }
 
+// IS A PAGE ACTUALLY ON THE SCREEN.
+//
+// `cockpit.tv` only says which page is REMEMBERED -- it survives closing, so
+// that V brings the same page back rather than a blank monitor. Everything
+// that changes because a page is up has to ask this instead, or it keeps
+// behaving as though one were showing after you have left:
+//
+//   the monitor kept its chrome hidden, so the screen lost its border for good
+//   the dash swallowed every click as "you clicked beside the page", so
+//   nothing on the cockpit could be clicked again at all
+//
+// Same threshold placeTv() uses, so the drawing and the iframe never disagree.
+function tvShowing() {
+  return (cockpit.tv && cockpit.look > 0.35) ? cockpit.tv : null;
+}
+
 function morphRect() {
   if (!morphFrom || morphT < 0.001) return null;
   return lerpRect(morphFrom, panelTarget(), morphT);
@@ -1182,7 +1198,7 @@ window.__tuneRead = (a, z0, z1, hz, d) => {
 };
 window.__src = (k, n) => sourceRect(k, n, {
   gauges: gaugesFor(cockpit.lane), look: cockpit.look,
-  actions: cockpit.actions, tv: cockpit.tv });
+  actions: cockpit.actions, tv: tvShowing() });
 window.__inspect = (kind, name, lane, from) => openInspect(kind, name, lane, from);
 window.__openReading = m => openReading(m);
 // Draw one frame ON DEMAND. A hidden pane gets FROZEN by the browser, not
@@ -1565,7 +1581,7 @@ function frame(now) {
     stage: cockpit.stage,
     actions: cockpit.actions,
     sel: cockpit.sel,
-    screens: cockpit.screens, tv: cockpit.tv,
+    screens: cockpit.screens, tv: tvShowing(),
     firing: cockpit.firing, result: cockpit.result,
     morph: morphRect(), morphT,
     hover: hoverHit, hoverT,
@@ -1634,7 +1650,7 @@ function placeTv(dc) {
   // cockpit round, and that is exactly the condition that used to reveal the
   // TV -- so opening a tube lit the screen behind the panel and two pages were
   // up at once. One page at a time, whichever one you asked for.
-  const want = cockpit.tv && cockpit.look > 0.35 && reading === null;
+  const want = tvShowing() && reading === null;
   // The flight HUD sits at z-index 5 and the TV at 7, so the panels did not
   // overlap the page -- they were simply BURIED under it, half-visible at the
   // edges and fighting the console's own chrome. While a page is up they are
@@ -2744,13 +2760,13 @@ dashCanvas.addEventListener('click', ev => {
   const py = (ev.clientY - r.top) * (dashCanvas.height / r.height);
   const hit = hitTest(px, py, dashCanvas.width, dashCanvas.height, {
     look: cockpit.look, gauges: gaugesFor(cockpit.lane),
-    screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
+    screens: cockpit.screens, actions: cockpit.actions, tv: tvShowing(),
   });
   // A PAGE IS UP AND YOU CLICKED BESIDE IT. The iframe takes its own clicks,
   // so anything reaching this canvas is outside the page -- and outside a
   // full-screen page means "done with it". Same effect as V: the eye comes up
   // and the road is there again, with the page still loaded behind you.
-  if (cockpit.tv) { cockpit.lookTarget = 0; queueSave(); return; }
+  if (tvShowing()) { cockpit.lookTarget = 0; queueSave(); return; }
   if (!hit) {
     // Nothing on the dashboard: the click was meant for the world behind it.
     if (reading === null) {
@@ -2766,7 +2782,7 @@ dashCanvas.addEventListener('click', ev => {
   }
   const src = k => sourceRect(k, hit.name, {
     gauges: gaugesFor(cockpit.lane), look: cockpit.look,
-    actions: cockpit.actions, tv: cockpit.tv });
+    actions: cockpit.actions, tv: tvShowing() });
   if (hit.kind === 'tube') {
     // Still lights the tube on the monitor -- that readout is the glance
     // version and worth keeping -- but the tube itself now grows into the
@@ -2796,7 +2812,7 @@ window.__pick = (x, y) => ({
                 dashCanvas.width, dashCanvas.height,
                 { look: cockpit.look, gauges: gaugesFor(cockpit.lane),
                   screens: cockpit.screens, actions: cockpit.actions,
-                  tv: cockpit.tv }),
+                  tv: tvShowing() }),
   boards: boards.filter(b => b.m !== null).length,
 });
 
@@ -2806,7 +2822,7 @@ dashCanvas.addEventListener('mousemove', ev => {
   const py = (ev.clientY - r.top) * (dashCanvas.height / r.height);
   const hit = hitTest(px, py, dashCanvas.width, dashCanvas.height, {
     look: cockpit.look, gauges: gaugesFor(cockpit.lane),
-    screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
+    screens: cockpit.screens, actions: cockpit.actions, tv: tvShowing(),
   });
   // A clickable road with a default cursor is a feature nobody finds. The
   // raycast is 18 panels and 3 ribbons, which is cheaper than the hitTest
