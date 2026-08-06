@@ -249,9 +249,18 @@ function monRect(look, nActions, tvOn) {
 function drawMonitor(c, m, st, i) {
   rr(c, m.x - 16, m.y - 40, m.w + 32, m.h + 58, 20);
   c.fillStyle = '#05060b'; c.fill();
-  c.lineWidth = 3; c.strokeStyle = P.rim; c.stroke();
+  // NO AMBER RIM WHILE A PAGE IS UP. At full lean the monitor is nearly the
+  // whole face, so this stroke lands as a bright line straight across the top
+  // of the screen, a few pixels above the iframe -- a piece of dashboard
+  // furniture drawn around something that is no longer a dashboard readout.
+  // The dark fill stays: it is the surround the page sits in.
+  if (!st.tv) { c.lineWidth = 3; c.strokeStyle = P.rim; c.stroke(); }
   rr(c, m.x - 4, m.y - 4, m.w + 8, m.h + 8, 10);
   c.lineWidth = 5; c.strokeStyle = '#000'; c.stroke();
+  // The station label and the ON AIR lamp sit ABOVE the screen rect, so with a
+  // page loaded they are the only dashboard left on screen -- furniture around
+  // something that is no longer a dashboard readout.
+  if (!st.tv) {
   c.fillStyle = P.accent; c.font = '700 17px Arial'; c.textAlign = 'left';
   c.fillText('traaviis.com', m.x + 6, m.y - 16);
   if (Math.floor(i / 12) % 2 === 0) {
@@ -259,6 +268,7 @@ function drawMonitor(c, m, st, i) {
     c.fillStyle = P.warn; c.fill();
     c.fillStyle = 'rgba(255,255,255,0.85)'; c.font = '700 13px Arial';
     c.textAlign = 'right'; c.fillText('ON AIR', m.x + m.w - 28, m.y - 16);
+  }
   }
 
   // screen
@@ -328,11 +338,11 @@ function drawMonitor(c, m, st, i) {
     // show through at the edges.
     if (st.tv) {
       c.restore();
-      c.fillStyle = P.accent; c.font = '700 20px Arial'; c.textAlign = 'left';
-      c.textAlign = 'right';
-      c.fillText('LIVE · ' + (st.tv.label || '') + '   ·   ENTER to close',
-                 m.x + m.w - 8, m.y - 12);
-      c.textAlign = 'left';
+      // Nothing above the page. This drew "LIVE · <label> · ENTER to close"
+      // right-aligned just over the screen, and at full lean that strip is the
+      // only dashboard still visible -- a caption for a page that already has
+      // its own title bar, in the one place the eye lands first. Closing is a
+      // click anywhere beside the page now, so the instruction is gone too.
       return;
     }
     c.textAlign = 'left';
@@ -442,7 +452,15 @@ export function drawDash(c, W, H, st) {
   wheel(c, 1246, 1016, 192, st.roll || 0);
   drawMonitor(c, monRect(look, (st.actions || []).length, !!st.tv), st, frameI);
 
-  // top-centre pill: the milepost where the year used to be
+  // top-centre pill: the milepost where the year used to be.
+  //
+  // NOT WHILE A PAGE IS UP. At full lean the iframe starts a few pixels below
+  // the pill's top edge, so all that survives is a sliver of its amber stroke
+  // running across the middle of the screen -- a rounded rectangle with only
+  // its lid showing. There is no flight to report while you are reading a web
+  // page anyway; this is the same call as hiding the HUD panels and the voice
+  // controls, which the same page already displaces.
+  if (!st.tv) {
   const pillW = 520, pillH = 92, pillX = DW / 2 - pillW / 2, pillY = 40;
   const bearing = (st.steer > 0.04 ? 'BEARING RIGHT'
                  : st.steer < -0.04 ? 'BEARING LEFT' : 'HOLDING STRAIGHT');
@@ -464,6 +482,7 @@ export function drawDash(c, W, H, st) {
              pillX + pillW - 26, pillY + 46);
   c.textBaseline = 'alphabetic';
   c.restore();
+  }
 
   c.restore();
 

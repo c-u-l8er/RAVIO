@@ -1185,6 +1185,12 @@ window.__src = (k, n) => sourceRect(k, n, {
   actions: cockpit.actions, tv: cockpit.tv });
 window.__inspect = (kind, name, lane, from) => openInspect(kind, name, lane, from);
 window.__openReading = m => openReading(m);
+// Draw one frame ON DEMAND. A hidden pane gets FROZEN by the browser, not
+// merely throttled -- rAF stops and the 100 ms watchdog stops with it -- so
+// the canvas sits there showing whatever it last drew. Reading pixels off it
+// then reports a frame from minutes ago as if it were current, which is how a
+// fixed layout can still look broken. This makes the readback trustworthy.
+window.__redraw = (n) => { for (let i = 0; i < (n || 2); i++) frame(performance.now() + i * 16); };
 window.__zoomSign = m => openInspect('lane', null, null, null, boardAt(m));
 window.__row = m => journal.get(m) || null;
 window.__clickSign = m => openSign(boardAt(m));
@@ -1634,7 +1640,10 @@ function placeTv(dc) {
   // edges and fighting the console's own chrome. While a page is up they are
   // hidden outright: you are reading the editor, not flying.
   const chrome = want ? 'hidden' : 'visible';
-  for (const id of ['where', 'odo', 'say']) {
+  // `voicebar` joins them: VOICE ON / STATUS are cockpit controls, and
+  // sitting them on top of a full-screen web page is the same mistake as
+  // leaving the HUD there.
+  for (const id of ['where', 'odo', 'say', 'voicebar']) {
     const el = document.getElementById(id);
     if (el) el.style.visibility = chrome;
   }
@@ -2737,6 +2746,11 @@ dashCanvas.addEventListener('click', ev => {
     look: cockpit.look, gauges: gaugesFor(cockpit.lane),
     screens: cockpit.screens, actions: cockpit.actions, tv: cockpit.tv,
   });
+  // A PAGE IS UP AND YOU CLICKED BESIDE IT. The iframe takes its own clicks,
+  // so anything reaching this canvas is outside the page -- and outside a
+  // full-screen page means "done with it". Same effect as V: the eye comes up
+  // and the road is there again, with the page still loaded behind you.
+  if (cockpit.tv) { cockpit.lookTarget = 0; queueSave(); return; }
   if (!hit) {
     // Nothing on the dashboard: the click was meant for the world behind it.
     if (reading === null) {
