@@ -18,7 +18,13 @@ export const P = {
 };
 
 export function rr(c, x, y, w, h, r) {
-  c.beginPath(); c.moveTo(x + r, y);
+  c.beginPath(); rrPath(c, x, y, w, h, r);
+}
+
+// The same outline WITHOUT beginPath, so it can be a second subpath of one
+// path -- which is what cutting a hole out of a clip region needs.
+function rrPath(c, x, y, w, h, r) {
+  c.moveTo(x + r, y);
   c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
   c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
 }
@@ -274,7 +280,10 @@ function detent(i) {
 // mirrorRect -- the thing that paints the shape and the thing that cuts against
 // it read one definition, or the content stops following the dashboard the
 // first time the hood moves.
-export const HOOD = { edge: 752, ctrl: 666 };
+// `lw` is the crown's own stroke, drawn CENTRED on this curve -- so anything
+// cutting against the hood has to account for half of it lying above the line
+// it is cutting at, or it takes the top off the stroke. See dashClip.
+export const HOOD = { edge: 752, ctrl: 666, lw: 3 };
 
 // Where the stage's picture goes: the WINDSHIELD, and it runs all the way DOWN
 // TO THE HOOD rather than stopping short of it. The scenes deliberately do not
@@ -371,8 +380,20 @@ export function dashClip(look, W, H, pr) {
   const s = W / DW;
   const ty = H - DH * s - look * (H * 0.17);
   const w = W / pr, h = H / pr;
-  const edge = (ty + HOOD.edge * s) / pr;
-  const ctrl = (ty + HOOD.ctrl * s) / pr;
+  // THE CROWN'S STROKE STRADDLES THIS CURVE. drawDash strokes the hood with
+  // HOOD.lw centred on it, so a clip starting exactly at the curve keeps the
+  // lower half of that stroke and throws the upper half away -- the line came
+  // out half weight in every scene. Not uniformly, either: over the tube rack
+  // the rack's own box (below) lifts the region well above the hood, so the
+  // full stroke survived there and nowhere else. That is what made the line
+  // read as normal above the tubes and thin along the rest of its length.
+  //
+  // Lifted by half the stroke plus a hair for its antialiased edge. The cost is
+  // that the canvas takes pointer events ~2 design px higher along the hood --
+  // the width of a line nobody can click on purpose.
+  const lift = (HOOD.lw / 2 + 0.5) * s / pr;
+  const edge = (ty + HOOD.edge * s) / pr - lift;
+  const ctrl = (ty + HOOD.ctrl * s) / pr - lift;
   // Design-space box -> a client-pixel subpath. Multiple subpaths in one
   // clip-path union under the nonzero rule, which is exactly what is wanted:
   // the dash keeps everything inside ANY of these shapes.
@@ -404,21 +425,31 @@ export function dashClip(look, W, H, pr) {
 }
 
 
-// DOES THE SHIFTER STILL HAVE ITS OWN AIR? Same question and same answer as
-// mirrorClear(): the monitor grows across the console as the eye goes down and
-// would draw its control rows straight over the gate. A measured overlap, so
-// the painter and the hit test cannot disagree about whether the stick is
-// there -- a clickable gear under a control row is a click that fires the
-// wrong thing.
+// THE STICK STAYS OUT WHILE THE CONTROLS ARE UP. It used to be culled the way
+// mirrorClear() culls a housing -- measured against the monitor, which grows
+// across the console as the eye goes down -- on the argument that losing it cost
+// nothing, since a non-D gear forces `look` back to 0 and the stick is under
+// your hand in the states you reach for it.
 //
-// Losing it while leaning in costs nothing: a non-D gear forces `look` back to
-// 0 (there is no cockpit to lean into while you are parked at the drive-in), so
-// the stick is always under your hand in exactly the states you reach for it.
+// That argument was wrong in the state it was written for. Leaning in is how you
+// reach the controls, and taking the gearstick away exactly then leaves the one
+// control that changes what the whole windshield is doing missing from the frame
+// with nothing saying where it went.
+//
+// So it is no longer culled -- but it stays BEHIND the panel rather than riding
+// over it. The panel covers the detents it covers and the rest stay under your
+// hand, which is what a stick behind a screen actually looks like. The hit test
+// pays for that: `hitTest` now drops any gear inside the panel's bezel, because
+// the original comment's warning is exactly right and only gets sharper when the
+// stick is drawn under -- a gear you cannot see must not take the click that
+// belongs to the row you can.
+//
+// A page on the TV is still a refusal, and a different case: the screen is the
+// whole face, and P's rail already carries its own way back to D.
+//
+// Kept as a predicate, and still read by BOTH the painter and the hit test.
 export function shiftClear(look, nRows, tvOn) {
-  if (tvOn) return false;
-  const m = monRect(look, nRows, tvOn);
-  return !(SHIFT.x < m.x + m.w && SHIFT.x + SHIFT.w > m.x &&
-           SHIFT.y < m.y + m.h && SHIFT.y + SHIFT.h > m.y);
+  return !tvOn;
 }
 
 // Which detent a design-space point is in, or -1. The plate's full width, and
@@ -555,8 +586,23 @@ function monRect(look, nRows, tvOn) {
   };
 }
 
+// THE BEZEL IS BIGGER THAN THE SCREEN. drawMonitor draws the surround out here,
+// not at monRect -- 16px to each side, 40 above for the station label and the ON
+// AIR lamp, 18 below -- and anything deciding "where is the monitor" from
+// monRect alone is asking about the picture when it meant the fitting. The dial
+// layer cut out the screen rect and the dials went straight over the monitor's
+// own amber rim, which is the visible half of exactly that mistake.
+//
+// `pad` is for callers that must clear the STROKE as well: it is 3px centred on
+// this path, so half of it lies outside the rect it is drawn at.
+export function monBezel(m, pad = 0) {
+  return { x: m.x - 16 - pad, y: m.y - 40 - pad,
+           w: m.w + 32 + pad * 2, h: m.h + 58 + pad * 2, r: 20 + pad };
+}
+
 function drawMonitor(c, m, st, i) {
-  rr(c, m.x - 16, m.y - 40, m.w + 32, m.h + 58, 20);
+  const b = monBezel(m);
+  rr(c, b.x, b.y, b.w, b.h, b.r);
   c.fillStyle = '#05060b'; c.fill();
   // NO AMBER RIM WHILE A PAGE IS UP. At full lean the monitor is nearly the
   // whole face, so this stroke lands as a bright line straight across the top
@@ -881,6 +927,86 @@ export function tvRect(look, nRows, W, H, tvOn) {
 export const MIRROR = { w: 304, h: 171, y: 536, r: 12, inset: 7,
                         lx: 24, rx: DW - 328 };
 
+// --- turning a head ---------------------------------------------------------
+// A mirror head is ONE object made of two things: the housing is painted here,
+// the glass is a <video> that CSS transforms. Aiming it therefore has to be the
+// same projection on both sides, computed from one rule -- two ends each
+// choosing their own perspective is how a frame and the picture inside it come
+// apart at the edges, and the mismatch is worst exactly where they touch.
+//
+// The distance is a RATIO of the glass's width, and that is what lets a single
+// number serve two unit systems: index.html hands in client px and gets client
+// px back, this file hands in design px and gets design px. It is also why the
+// turn is the same SHAPE at every window size -- a fixed distance would read as
+// a gentle cant on a wide window and a swung door on a narrow one.
+export const MIRROR_PERSP_X = 3;
+export const mirrorPersp = glassW => glassW * MIRROR_PERSP_X;
+
+// `perspective(P) rotateY(deg)` about (cx, cy), written out longhand. rotateY
+// takes a point dx off the axis to dx*cos and pushes it dx*sin away from the
+// eye; the divide that follows IS the foreshortening -- near edge grows, far
+// edge shrinks, top and bottom cant toward each other. Returns a function, so a
+// path can be walked through it point by point.
+// `k` comes back as a third value: it is how much the surface is magnified AT
+// that point, which is what anything drawn ON the face has to be scaled by.
+export function mirrorTurn(deg, persp, cx, cy) {
+  const t = deg * Math.PI / 180, cos = Math.cos(t), sin = Math.sin(t);
+  return (x, y) => {
+    const dx = x - cx, k = persp / (persp + dx * sin);
+    return [cx + dx * cos * k, cy + (y - cy) * k, k];
+  };
+}
+
+// Text on a turned face, drawn a CHARACTER AT A TIME. One `scale()` for the
+// whole line is an affine again, and an affine cannot taper: at a few degrees
+// that error is a third of a pixel and beneath noticing, but at MIR_TILT the
+// near end of a caption is magnified some 17% more than the far end, and a line
+// of type that ignores that sits on the surface like a decal rather than like
+// something printed on it. Each character is placed at its own projected point
+// and scaled by its own `k`, which is piecewise-correct and costs one measure
+// per glyph on two short captions.
+function turnedText(c, text, cx, cy, turn, cos) {
+  const total = c.measureText(text).width;
+  let dx = -total / 2;
+  for (const ch of text) {
+    const cw = c.measureText(ch).width;
+    const [px, py, k] = turn(cx + dx + cw / 2, cy);
+    c.save();
+    c.translate(px, py); c.scale(cos * k, k);
+    c.fillText(ch, 0, 0);
+    c.restore();
+    dx += cw;
+  }
+}
+
+// The outline `rr` lays down, walked as points and put through `turn`. Canvas
+// 2D cannot do this with its own transform: that transform is AFFINE, and an
+// affine maps a rectangle to a parallelogram -- it can squeeze and it can shear
+// but it cannot taper, which is the one thing a turn is made of. So the taper
+// is built into the path. The corners are sampled for the same reason: the
+// projection of an arc is not an arc, and `arcTo` would quietly straighten the
+// near corners back out.
+function rrTurned(c, x, y, w, h, r, turn) {
+  const SEG = 5;
+  const pts = [];
+  const corner = (ax, ay, a0) => {
+    for (let i = 0; i <= SEG; i++) {
+      const a = a0 + (Math.PI / 2) * (i / SEG);
+      pts.push([ax + Math.cos(a) * r, ay + Math.sin(a) * r]);
+    }
+  };
+  corner(x + w - r, y + r, -Math.PI / 2);
+  corner(x + w - r, y + h - r, 0);
+  corner(x + r, y + h - r, Math.PI / 2);
+  corner(x + r, y + r, Math.PI);
+  c.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const [px, py] = turn(pts[i][0], pts[i][1]);
+    if (i) c.lineTo(px, py); else c.moveTo(px, py);
+  }
+  c.closePath();
+}
+
 // Where a mirror's GLASS lands in canvas pixels, under drawDash's transform.
 // Same job and same discipline as tvRect(): the thing that paints the housing
 // and the thing that pins the video into it read one definition.
@@ -931,7 +1057,15 @@ function drawMirror(c, side, st) {
   c.lineWidth = 2; c.strokeStyle = P.rim; c.globalAlpha = 0.6; c.stroke();
   c.globalAlpha = 1;
 
-  rr(c, x, y, w, h, MIRROR.r);
+  // The head turns on the stalk drawn above -- the mount stays put, the fitting
+  // and its glass swing together. `turn` is null at rest so a mirror nobody is
+  // touching keeps `rr`'s real arcs instead of a polygon standing in for them.
+  const deg = (st.mirTilt && st.mirTilt[side]) || 0;
+  const turn = deg
+    ? mirrorTurn(deg, mirrorPersp(w - MIRROR.inset * 2), x + w / 2, y + h / 2)
+    : null;
+  if (turn) rrTurned(c, x, y, w, h, MIRROR.r, turn);
+  else rr(c, x, y, w, h, MIRROR.r);
   c.fillStyle = '#05070e'; c.fill();
   c.lineWidth = 3; c.strokeStyle = live ? P.accent : P.rim;
   c.globalAlpha = live ? 1 : 0.55; c.stroke(); c.globalAlpha = 1;
@@ -941,13 +1075,27 @@ function drawMirror(c, side, st) {
   // which nothing it is. Only drawn when the glass is dark; a live mirror has
   // its own picture and does not want a caption over it.
   if (!live) {
+    // This caption is painted ON the glass -- a dark mirror's <video> is
+    // transparent, so the words ARE its face -- which means it turns with the
+    // head or the head visibly turns without its own reflection. A 2D context
+    // cannot project text, so the anchor goes through the real projection and
+    // the lettering takes the cosine alone: across a caption this size that
+    // drops the taper term below a third of a pixel, and a third of a pixel is
+    // not worth a second way of drawing text.
+    c.save();
     c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillStyle = 'rgba(255,255,255,0.30)'; c.font = '700 13px Arial';
-    c.fillText(side === 'left' ? 'CAMERA OFF' : 'NO REEL LOADED', x + w / 2, y + h / 2 - 7);
-    c.fillStyle = 'rgba(255,255,255,0.18)'; c.font = '600 11px Arial';
-    c.fillText(side === 'left' ? 'click to look behind the scenes'
-                               : 'c-u-l8er.link', x + w / 2, y + h / 2 + 13);
+    const cos = Math.cos(deg * Math.PI / 180);
+    const line = (text, dy, fill, font) => {
+      c.fillStyle = fill; c.font = font;
+      if (turn) turnedText(c, text, x + w / 2, y + h / 2 + dy, turn, cos);
+      else c.fillText(text, x + w / 2, y + h / 2 + dy);
+    };
+    line(side === 'left' ? 'CAMERA OFF' : 'NO REEL LOADED', -7,
+         'rgba(255,255,255,0.30)', '700 13px Arial');
+    line(side === 'left' ? 'click to look behind the scenes' : 'c-u-l8er.link', 13,
+         'rgba(255,255,255,0.18)', '600 11px Arial');
     c.textBaseline = 'alphabetic';
+    c.restore();
   }
   // The label sits ABOVE the housing, which is open sky -- and open sky is
   // where the billboards are. Amber text straight onto a passing sign is two
@@ -962,6 +1110,67 @@ function drawMirror(c, side, st) {
   c.fillText(tag, x + 8, y - 8);
 }
 
+// The dash's one transform: design space onto the canvas, anchored to the
+// bottom and lifted by the lean. Exported because the two big dials are painted
+// on a SECOND canvas that sits above the mirror glass (see drawDials), and two
+// layers of the same instrument panel drifting apart by a pixel is exactly what
+// a shared definition is for. Leaves the context saved -- the caller restores.
+export function dashXform(c, W, H, st) {
+  const s = W / DW;
+  c.save();
+  c.translate(0, H - DH * s - (st.tv ? 0 : (st.look || 0) * (H * 0.17)));
+  c.scale(s, s);
+  return s;
+}
+
+// How swollen a dial is drawn. Hover grows it, and the growth has to be the
+// same number in the layer that PAINTS the dial and the hit test that decides
+// what you clicked -- they are two readings of one control.
+export function dialRadius(which, st) {
+  const hv = st.hover || {};
+  return 122 * (1 + (hv.kind === 'gauge' && hv.name === which
+                     ? 0.09 * (st.hoverT || 0) : 0));
+}
+
+// EVIDENCE and DRIVE, on their own layer above the mirrors. They are the only
+// instruments a mirror can reach, being the two directly under the housings,
+// and a housing swinging over the speed you are doing is an ornament covering a
+// reading -- §10.4's rule that an instrument may sit over the windshield but
+// never over something you are meant to read, applied the other way up.
+//
+// Its own canvas rather than a z-index, because the dash is ONE canvas and the
+// glass is a DOM <video> between it and the sky: a layer is the only way for
+// part of a canvas to come out above an element that is above the rest of it.
+export function drawDials(c, W, H, st) {
+  c.clearRect(0, 0, W, H);
+  dashXform(c, W, H, st);
+  // UNDER THE MONITOR, THOUGH. This layer exists to beat the mirror GLASS, and
+  // it must not beat the console: the monitor grows across the dash as the eye
+  // goes down and had always painted over these two dials, so lifting them up
+  // here put a speed reading over the controls you leaned in to read. The panel
+  // is on the canvas BELOW and cannot simply be drawn on top of a layer above
+  // it, so its rect is cut out of this one instead -- same answer as the hood's
+  // clip on #dashcv, one storey up.
+  const b = monBezel(monRect(st.look || 0, monRows(st), !!st.tv), 2);
+  c.beginPath();
+  c.rect(-DW, -DH, DW * 3, DH * 3);
+  rrPath(c, b.x, b.y, b.w, b.h, b.r);
+  c.clip('evenodd');
+  gauge(c, 176, 892, dialRadius('evidence', st), st.evidence, 'EVIDENCE');
+  gauge(c, 1744, 892, dialRadius('drive', st), st.speedNorm, 'DRIVE');
+  // The speed itself, and it comes UP HERE WITH ITS DIAL. Left behind on the
+  // dash canvas it was drawn at y 1004, which is inside a disc running to 1014
+  // -- so the face now painted on this layer covered the number while
+  // 'UNITS/SEC' at 1024 cleared the edge and stayed. One readout, half of it
+  // visible, is worse than either layer alone: **a reading and its units are
+  // one instrument and belong on one layer.**
+  c.fillStyle = P.accent; c.font = '700 30px Arial'; c.textAlign = 'center';
+  c.fillText((st.speed || 0).toFixed(1), 1744, 1004);
+  c.fillStyle = 'rgba(255,255,255,0.5)'; c.font = '600 13px Arial';
+  c.fillText('UNITS/SEC', 1744, 1024);
+  c.restore();
+}
+
 export function drawDash(c, W, H, st) {
   const look = st.look || 0;
   frameI++;
@@ -971,11 +1180,7 @@ export function drawDash(c, W, H, st) {
   // one transform, which is the only way the authored layout survives a
   // different window size. Looking down lifts the whole panel rather than
   // re-laying it out, so the instruments never move relative to each other.
-  const s = W / DW;
-  c.save();
-  const lift = st.tv ? 0 : look * (H * 0.17);
-  c.translate(0, H - DH * s - lift);
-  c.scale(s, s);
+  const s = dashXform(c, W, H, st);
 
   const topY = 712;
   const grad = c.createLinearGradient(0, topY - 46, 0, DH + 460);
@@ -991,21 +1196,16 @@ export function drawDash(c, W, H, st) {
   c.beginPath();
   c.moveTo(0, topY + 40);
   c.quadraticCurveTo(DW / 2, topY - 46, DW, topY + 40);
-  c.lineWidth = 3; c.strokeStyle = P.accent;
+  c.lineWidth = HOOD.lw; c.strokeStyle = P.accent;
   c.globalAlpha = 0.5; c.stroke(); c.globalAlpha = 1;
 
-  // BASS became EVIDENCE; DRIVE keeps its place and reads real speed.
-  // Hovering a dial swells it. Both of these are clickable and neither looked
-  // it -- a control that does something on click has to say so on approach.
-  const hv = st.hover || {}, ht = st.hoverT || 0;
-  const dialR = which => 122 * (1 + (hv.kind === 'gauge' && hv.name === which
-                                     ? 0.09 * ht : 0));
-  gauge(c, 176, 892, dialR('evidence'), st.evidence, 'EVIDENCE');
-  gauge(c, 1744, 892, dialR('drive'), st.speedNorm, 'DRIVE');
-  c.fillStyle = P.accent; c.font = '700 30px Arial'; c.textAlign = 'center';
-  c.fillText((st.speed || 0).toFixed(1), 1744, 1004);
-  c.fillStyle = 'rgba(255,255,255,0.5)'; c.font = '600 13px Arial';
-  c.fillText('UNITS/SEC', 1744, 1024);
+  // BASS became EVIDENCE; DRIVE keeps its place and reads real speed. Both
+  // dials AND the speed readout under DRIVE are painted by drawDials onto a
+  // layer above the mirror glass, so a swinging housing cannot come over a
+  // reading. Everything else about them -- the hit test, the hover swell, the
+  // design coordinates -- is unchanged and still lives in this file.
+  // `st.hover`/`st.hoverT` went with them: the dials were the only thing in
+  // here reading either.
 
   // Mounted on the hood, so they are painted after it and before everything
   // that stands in front of it. Gone while a page is up, for the same reason
@@ -1026,9 +1226,12 @@ export function drawDash(c, W, H, st) {
   tubeRack(c, st.gauges, st.tube,
            (st.hover || {}).kind === 'tube' ? st.hover.name : null, st.hoverT || 0);
   wheel(c, 1246, 1016, 192, st.roll || 0);
-  // After the wheel and before the monitor: it is console furniture mounted
-  // beside the column, so it sits on the dash face and under anything that
-  // grows over the dash face.
+  // BEFORE the monitor: console furniture mounted beside the column, so it sits
+  // on the dash face and under anything that grows over the dash face. What
+  // changed is that it is no longer CULLED when the panel reaches it -- it is
+  // drawn every time and the panel simply covers the part it covers, so the
+  // detents below the panel stay under your hand instead of the whole stick
+  // vanishing. Being partly hidden is a thing you can see; being gone is not.
   if (shiftClear(look, nRows, !!st.tv)) drawShifter(c, st);
   drawMonitor(c, monRect(look, monRows(st), !!st.tv), st, frameI);
 
@@ -1047,7 +1250,9 @@ export function drawDash(c, W, H, st) {
   // page anyway; this is the same call as hiding the HUD panels and the voice
   // controls, which the same page already displaces.
   if (!st.tv && (st.gear || 'D') === 'D') {
-  const pillW = PILL.w, pillH = PILL.h, pillX = PILL.x, pillY = PILL.y;
+  const pillW = PILL.w, pillH = PILL.h, pillX = PILL.x;
+  // Pinned to the window's top rather than the design space's -- see pillTopY.
+  const pillY = pillTopY(look, W, H);
   const bearing = (st.steer > 0.04 ? 'BEARING RIGHT'
                  : st.steer < -0.04 ? 'BEARING LEFT' : 'HOLDING STRAIGHT');
   c.save();
@@ -1119,11 +1324,32 @@ export const PILL = { w: 520, h: 92, x: DW / 2 - 260, y: 40 };
 
 // Where the pill lands in CANVAS pixels, under the same transform drawDash()
 // uses. Returns null when a page is up, because the pill is not drawn then.
+// THE PILL HANGS FROM THE TOP OF THE WINDOW, not from the top of the design
+// space -- and those are the same thing only when the window happens to have
+// the design's own aspect ratio. Everything else on the dash is furniture in a
+// car and is rightly anchored to the BOTTOM with it (`ty = H - DH*s`), but the
+// pill and the narration plate below it are a HEADS-UP READOUT: they belong to
+// the frame, not to the car. On a 2000x1662 window the bottom anchor put design
+// y 40 some 578px down, which is the middle of the picture.
+//
+// Returns the design-space y that lands PILL.y below the top of the viewport,
+// so drawDash can keep drawing inside the one design transform. Identical to
+// PILL.y when ty is 0, which is the case the layout was authored at.
+export function pillTopY(look, W, H) {
+  const s = W / DW;
+  const ty = H - DH * s - look * (H * 0.17);
+  return PILL.y - ty / s;
+}
+
 export function pillRect(look, W, H, tvOn) {
   if (tvOn) return null;
   const s = W / DW;
   const ty = H - DH * s - look * (H * 0.17);
-  return { x: PILL.x * s, y: ty + PILL.y * s, w: PILL.w * s, h: PILL.h * s };
+  // Read through pillTopY so the rect and the painting cannot disagree about
+  // where the pill is; it reduces to PILL.y * s, and writing THAT here instead
+  // would be the second copy of a rule that has already moved once.
+  return { x: PILL.x * s, y: ty + pillTopY(look, W, H) * s,
+           w: PILL.w * s, h: PILL.h * s };
 }
 
 // Where any instrument grows to. Inset rather than full-bleed so the thing it
@@ -1214,7 +1440,16 @@ export function hitTest(px, py, W, H, st) {
   // gate would toggle the lean instead of changing gear.
   if (shiftClear(look, monRows(st), !!st.tv)) {
     const gi = shiftAt(x, y);
-    if (gi >= 0) return { kind: 'gear', index: gi, name: GEARS[gi].id };
+    // ...but not through the panel. The stick is drawn UNDER the monitor, so
+    // once the panel has grown over the top of the gate those detents are
+    // painted over -- and a gear you cannot see must not take a click from the
+    // row that is visibly sitting there. Tested against the BEZEL, which is
+    // what is actually painted (monBezel), not the screen rect inside it.
+    // Naturally false at rest, where the monitor is nowhere near the gate.
+    const b = monBezel(monRect(look, monRows(st), false));
+    const buried = !st.tv && x >= b.x && x <= b.x + b.w
+                          && y >= b.y && y <= b.y + b.h;
+    if (gi >= 0 && !buried) return { kind: 'gear', index: gi, name: GEARS[gi].id };
   }
 
   // tube rack

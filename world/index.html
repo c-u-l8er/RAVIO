@@ -9,6 +9,18 @@
   #dashcv { position:fixed; inset:0; width:100%; height:100%;
             display:block; pointer-events:auto; z-index:6;
             cursor:default; }
+  /* EVIDENCE and DRIVE, lifted off the dash canvas onto their own layer so the
+     mirror glass (7) cannot cover them. Same z-index as .mirror and later in
+     the document, which is how it wins without inventing a stacking level
+     between the mirrors and the HUD at 8.
+
+     pointer-events:none, and that is not a detail: #dashcv at 6 owns the click
+     on a dial and runs it through hitTest in DESIGN space. If this layer took
+     events it would swallow them and the dials would be painted, hovered and
+     completely dead -- the thing you can see doing nothing, which is the same
+     failure the tab picker had when it was bound to a styling class. */
+  #dialcv { position:fixed; inset:0; width:100%; height:100%;
+            display:block; pointer-events:none; z-index:7; }
   /* The dashboard is a SCREEN-SPACE overlay, not a 3D surface, so a real
      iframe can sit exactly on the monitor rect. None of the usual
      problems apply: nothing in the scene has to occlude it. */
@@ -243,7 +255,12 @@
   /* The tape grows the odometer down THROUGH where these sit. Moving them is
      the whole fix: an overlap here hides MUTE, and "I cannot make it stop
      talking" is already recorded as the fastest way to close a stream. */
-  #cockpit.tapeon #voicebar { top:250px; }
+  /* No `.tapeon` top here any more. It was 250px, a guess at how far the tape
+     grows the odometer down, and the tape has since changed shape -- so with
+     the tape open the buttons sat 61px below the box against 15px closed, a
+     band of sky that read as the controls having come adrift. placeVoiceBar()
+     measures the box instead. The 112 above is only where they sit until the
+     first measurement lands. */
   #voicebar button, #sayctl button, #sayreply button {
                      cursor:pointer; background:rgba(6,9,20,.86);
                      border:1px solid rgba(45,226,230,.45); color:#2DE2E6;
@@ -999,6 +1016,10 @@
   <button id="vidsnd" title="sound — takes the floor from the narrator">🔇</button>
   <span class="now pick" id="vidnow" title="pick a channel">…</span>
 </div>
+<!-- AFTER both housings on purpose. It shares z-index 7 with them, so document
+     order is what puts the two dials over the glass; moved above this line it
+     would silently go back under them. -->
+<canvas id="dialcv"></canvas>
 <!-- Four channels, not a flat list of 29. The two albums are ordered records,
      shuffle is the two of them dealt at random, and W.W.W. RAVIO is an hour-long
      broadcast that belongs to neither. -->
@@ -1226,10 +1247,10 @@
 import * as THREE from './assets/three.module.js';
 import { paintSign as drawSign, paintAd, AD_FIELDS, SIGN_W, SIGN_H } from './sign.js';
 import { makeStars, makePlanets, makeWarp } from './space.js';
-import { drawDash, tvRect, hitTest, sourceRect, lerpRect, drawMorph, monRows,
+import { drawDash, drawDials, tvRect, hitTest, sourceRect, lerpRect, drawMorph, monRows,
          PANEL as MORPH_PANEL, DESIGN, pillRect, mirrorRect,
-         mirrorClear, GEARS, stageRect, dashClip, hoodDepth, dashReach,
-         parkRect, hoodYAt } from './dash.js';
+         mirrorClear, mirrorPersp, MIRROR, GEARS, stageRect, dashClip,
+         hoodDepth, dashReach, parkRect, hoodYAt } from './dash.js';
 import { makeCrawl } from './crawl.js';
 
 // ---------------------------------------------------------------------------
@@ -1356,6 +1377,10 @@ function resize() {
   const dc = document.getElementById('dashcv');
   const pr = Math.min(devicePixelRatio, 2);
   dc.width = Math.round(w * pr); dc.height = Math.round(h * pr);
+  // The dial layer is the same canvas at the same size, or the transform it
+  // shares with the dash would land the dials somewhere else entirely.
+  const di = document.getElementById('dialcv');
+  di.width = dc.width; di.height = dc.height;
 }
 addEventListener('resize', resize); resize();
 setInterval(resize, 1000);
@@ -1438,8 +1463,7 @@ async function poll() {
 
     // Restore the rest once, against a world we can check it against.
     if (!prefsApplied && (w.lanes || []).length) {
-      prefsApplied = true;
-      if (prefs) {
+      if (prefs) try {
         const here = (w.car && w.car.workspace) || null;
         const want = here ? prefLanes[here] : null;
         const row = (w.lanes || []).find(l => l.name === want);
@@ -1461,7 +1485,18 @@ async function poll() {
         if (prefs.gear && prefs.gear !== 'D') setGear(prefs.gear, true);
         for (const b of boards) b.m = null;
         loadControls();
+      } catch (e) {
+        // poll() has a catch of its own, and it is the wrong one to land in:
+        // it would abandon the rest of this tick and say nothing. A restore
+        // that fails part-way is still finished -- retrying it next second
+        // would re-apply whatever did land, on top of itself, once a second.
+        console.error('[ravio] restore stopped part-way', e);
       }
+      // LAST, not first. `savePrefs` refuses to write until this is true, so
+      // the flag is the only thing standing between a slow poll and an erased
+      // record; setting it up top would arm the save while the cockpit was
+      // still empty, which is the exact race it exists to close.
+      prefsApplied = true;
     }
     const ev = w.dial && typeof w.dial.evidence === 'number' ? w.dial.evidence : null;
     if (ev !== null) { dialPrev = dial; dial = ev; dialRate = dial - dialPrev; }
@@ -1782,6 +1817,22 @@ function applyGear() {
 const PREFS_KEY = 'ravio.prefs.v1';
 
 function savePrefs() {
+  // A SAVE BEFORE THE RESTORE ERASES WHAT IT WAS ABOUT TO READ. Every field
+  // below is serialised out of live memory, and until the restore has run
+  // live memory is a cockpit with no tabs, no gear, nothing muted and no lane
+  // -- so a save in that window replaces a real record with an empty one, and
+  // the record is the only copy there has ever been.
+  //
+  // Not hypothetical, and not rare: the restore waits for a poll that returns
+  // lanes, so with the bridge down or slow to answer it never runs at all,
+  // and then closing the page fires `beforeunload` straight into here.
+  // Measured against a world served without a bridge: three saved tabs went
+  // to `{at: null, list: []}` on the way out, unrecoverably.
+  //
+  // Refusing costs nothing. Before the first good poll there is no world to
+  // fly and no choice worth recording -- and the moment one arrives the
+  // restore runs and saving resumes on its own.
+  if (!prefsApplied) return;
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify({
       v: 1,
@@ -2333,6 +2384,44 @@ function tvShowing() {
   return (cockpit.tv && cockpit.look > 0.35) ? cockpit.tv : null;
 }
 
+// VOICE ON / STATUS hang under the milepost box, so where they go is a question
+// about that box and not a number. It used to be two hard-coded tops -- 112
+// closed, 250 open -- and the open one had drifted from the tape's real height:
+// measured, 15px below the box closed against 61px open, which reads as the
+// buttons having come loose rather than as a layout.
+//
+// Both states now spend the SAME gap, taken from the closed layout that was
+// right. Re-measured every frame because the odometer's height is content: the
+// tape opens, the legend wraps at a narrow window, the milepost gains a digit.
+const VOICE_GAP = 15;
+
+function placeVoiceBar() {
+  const bar = document.getElementById('voicebar');
+  const odo = document.getElementById('odo');
+  if (!bar || !odo) return;
+  const r = odo.getBoundingClientRect();
+  // Nothing to hang off: mid-transition, or hidden for a scene. Leaving the
+  // last good position alone beats snapping them to the top of the frame.
+  if (!r.height) return;
+  const top = Math.round(r.bottom + VOICE_GAP);
+  if (bar.dataset.top === String(top)) return;
+  bar.dataset.top = String(top);
+  bar.style.top = top + 'px';
+}
+
+// WHERE EACH SCREEN WAS LEFT: screen -> { at, aim }. `cockpit.tv` remembers
+// WHICH page is on the monitor and survives closing; this remembers WHERE that
+// page had got to, which `cockpit.tv.url` cannot -- it holds the address that
+// was dialled, and these pages are proxied so that they navigate.
+//
+// Keyed per screen rather than one slot, so the console and the marketing site
+// each keep their own place instead of the last one closed setting the position
+// for whichever opens next. Not persisted to localStorage: a landed address is
+// a session's worth of wandering, and a saved one could point at a console page
+// on a port that is no longer answering.
+const tvSeen = new Map();
+const tvKey = t => (t && (t.id || t.url)) || null;
+
 function morphRect() {
   if (!morphFrom || morphT < 0.001) return null;
   return lerpRect(morphFrom, panelTarget(), morphT);
@@ -2510,6 +2599,14 @@ function frame(now) {
   const wantZoom = (reading !== null && readSource === 'sign') ? 1 : 0;
   readPitch += (wantRoad - readPitch) * Math.min(1, dt * 3.5);
   morphT += (wantMorph - morphT) * Math.min(1, dt * 4.5);
+  // The mirrors settle toward wherever the pointer left them. Faster than the
+  // terms above (12 against 3.5-4.5) because those are the camera MOVING and
+  // this is a thing you are pushing with your hand: a mirror that lags a third
+  // of a second behind the pointer feels like a control that missed, not like
+  // glass with a little weight in it. Eased rather than followed exactly, so
+  // letting go is a settle and not a snap.
+  for (const s of ['left', 'right'])
+    mirTilt[s].now += (mirTilt[s].want - mirTilt[s].now) * Math.min(1, dt * 12);
   // Slower on the way in than the others: this one is a MOVE through space, and
   // a fast dolly onto a billboard reads as a jump cut rather than as closing on
   // something. Snappier on the way out, because leaving should not be a journey.
@@ -2891,7 +2988,7 @@ function frame(now) {
   const shownGauges = gaugesFor(cockpit.lane);
   const g = shownGauges;
   const ev = g.evidence && typeof g.evidence.value === 'number' ? g.evidence.value : null;
-  drawDash(dctx, dc.width, dc.height, {
+  const dst = {
     look: cockpit.look,
     roll: -ship.roll * 2.4,
     milepost: Math.round(shipM),
@@ -2915,8 +3012,19 @@ function frame(now) {
     // Whether each mirror's GLASS is live, so the housing can be drawn lit or
     // dark and captioned with which nothing it is showing.
     camOn: !!camStream, vidOn: queue.length > 0,
+    // How far each head is turned. The housing is painted from this and the
+    // glass is transformed from it, which is the only reason the two stay one
+    // object while you push it around.
+    mirTilt: { left: mirTilt.left.now, right: mirTilt.right.now },
     gear, gearT,
-  });
+  };
+  drawDash(dctx, dc.width, dc.height, dst);
+  // The same state object, not a second one assembled alongside it: the dials
+  // read `evidence`, `speedNorm`, `look`, `tv` and the hover, and a layer that
+  // built its own copy would be one edit away from painting a different lean or
+  // a stale reading a pixel above the panel it belongs to.
+  const di = document.getElementById('dialcv');
+  drawDials(di.getContext('2d'), di.width, di.height, dst);
   placeStage(dc);
   document.getElementById('mp').textContent = Math.round(shipM).toLocaleString();
   if (tapeOpen) paintTape();
@@ -3110,8 +3218,10 @@ function placeTopStack(dc, tvWanted) {
   //
   // They are a column now, which is what was asked for in the first place.
   // The offset is measured off the pill's own rect rather than guessed at a
-  // percentage, so it holds at any window size and follows the pill up as the
-  // lean lifts the whole dash.
+  // percentage, so it holds at any window size. The pill itself is pinned to
+  // the top of the WINDOW (see pillTopY) rather than riding the dash, so this
+  // column no longer moves with the lean -- both of them are a heads-up
+  // readout belonging to the frame, not furniture belonging to the car.
   if (dc) {
     const pr = dc.width / innerWidth;
     const pill = pillRect(cockpit.look, dc.width, dc.height, tvWanted);
@@ -3189,6 +3299,7 @@ function placeTv(dc) {
     const el = document.getElementById(id);
     if (el) el.style.visibility = chrome;
   }
+  placeVoiceBar();
   // THE TOP STACK HIDES FOR A READING PANEL TOO, and this is the collision
   // that was actually reported. #readbox is placed on the road's projected
   // rectangle, which is the middle of the frame; the voice plate now runs from
@@ -3211,12 +3322,43 @@ function placeTv(dc) {
   placeMirrors(dc);
   const bar = document.getElementById('tvbar');
   if (!want) {
-    if (!tv.hidden) { tv.hidden = true; tv.removeAttribute('src');
-                      delete tv.dataset.url; }
+    // HIDDEN, NOT TORN DOWN. This used to drop `src`, which destroys the
+    // document and everything the page was holding that is not in its address:
+    // which lane is selected, which tab is open, how far you had scrolled, what
+    // you had typed. The amp console keeps ALL of that in memory -- it never
+    // calls pushState and has no hash, verified in code/app.js -- so no amount
+    // of remembering the ADDRESS could bring the console back where you left
+    // it. The document has to survive, and hiding is what lets it.
+    //
+    // An iframe with `hidden` is not rendered and not composited, but its
+    // scripts keep running -- which for a console that polls its own state is
+    // the point: it is current when you come back rather than a minute stale.
+    if (!tv.hidden) tv.hidden = true;
     bar.style.display = 'none';
     return;
   }
   const aim = cockpit.tv.url + '|' + (cockpit.tv.lane || '') + '|' + (cockpit.tv.tab || '');
+  // WHERE THE FRAME ACTUALLY IS, remembered per screen. These pages are proxied
+  // precisely so they navigate like local pages, so one click in and the
+  // dialled address is no longer the address you are on -- and closing the
+  // screen tears the frame down (`removeAttribute('src')` above), so without
+  // this, reopening always went back to the front page of the console. Same
+  // defect as the drive-in's history recording only TYPED addresses: the frame
+  // moved and nothing wrote down where it went.
+  //
+  // Sampled every frame rather than on `load`, because the console moves by
+  // hash as well as by page and a hash change fires no load event. It is a
+  // same-origin property read on a frame that is already composited.
+  const key = tvKey(cockpit.tv);
+  if (key) {
+    try {
+      const loc = tv.contentWindow && tv.contentWindow.location;
+      // Off-origin is not ours to remember -- and the LAST address we could
+      // read is a better place to come back to than the front page.
+      if (loc && loc.origin === location.origin && loc.href !== 'about:blank')
+        tvSeen.set(key, { at: loc.pathname + loc.search + loc.hash, aim });
+    } catch (e) { /* off-origin: keep whatever we last saw */ }
+  }
   // `tvForce` is set when you PICK a screen, and it exists for the case where
   // the frame has wandered off the bridge. Following a link to a host we do
   // not proxy navigates inside the frame, so `tv.src` is never touched and
@@ -3226,12 +3368,39 @@ function placeTv(dc) {
   // It is a one-shot on an explicit pick, NOT a per-frame "is it off-origin"
   // test: this runs every frame, and re-assigning src while a load is in
   // flight would restart that load forever.
-  if (tvForce || tv.dataset.url !== cockpit.tv.url) {
+  //
+  // BUT A PICK OF THE SCREEN ALREADY LOADED MUST NOT RELOAD IT. Now that the
+  // frame survives being closed, an unconditional force threw away the very
+  // document that was being kept -- reopening the console still landed you on
+  // its front page, with the tear-down merely moved from close to open. So the
+  // force is spent only when it has something to fix: a different screen, or a
+  // frame that really has wandered off-origin, which is the case it was written
+  // for in the first place.
+  const loaded = tv.dataset.url === cockpit.tv.url && !!tv.getAttribute('src');
+  let sameOrigin = false;
+  try {
+    const l = tv.contentWindow && tv.contentWindow.location;
+    sameOrigin = !!l && l.origin === location.origin;
+  } catch (e) { sameOrigin = false; }
+  if (!loaded || (tvForce && !sameOrigin)) {
     tvForce = false;
+    // RESUME WHERE YOU LEFT IT, but only when this is the same request as last
+    // time. `aim` carries the lane and tab a pick asked to open the console AT,
+    // so a pick with a NEW destination is someone asking to go somewhere -- it
+    // gets the dialled address and the aim, not the page they wandered off to
+    // an hour ago. Same aim means "put it back", and then aiming again would
+    // undo the very position being restored, so the aim is skipped.
+    const seen = tvSeen.get(key);
+    const resume = seen && seen.aim === aim ? seen.at : null;
     tv.dataset.url = cockpit.tv.url; tv.dataset.aim = aim;
-    tv.onload = () => aimConsole(tv, cockpit.tv);
-    tv.src = cockpit.tv.url;
+    tv.onload = resume ? null : () => aimConsole(tv, cockpit.tv);
+    tv.src = resume || cockpit.tv.url;
+  } else if (tvForce && tv.dataset.aim === aim) {
+    // Picked again, already here, and asking for the same place: the pick is
+    // satisfied by doing nothing at all, which is the whole point.
+    tvForce = false;
   } else if (tv.dataset.aim !== aim) {
+    tvForce = false;
     // Same page, different destination: no reload, just re-aim. Reloading
     // would throw away whatever the console had already fetched.
     tv.dataset.aim = aim;
@@ -4967,6 +5136,82 @@ function paintHud(w) {
 const mircam = document.getElementById('mircam');
 const mirvid = document.getElementById('mirvid');
 
+// ---- adjusting one
+// A side mirror is glass on a ball joint: you push an edge and THAT edge is the
+// one that goes away from you. Running the pointer across a housing turns it the
+// same way -- the side your hand is on recedes -- so moving back and forth
+// between the two edges swings it back and forth, and taking the pointer off
+// lets it settle square again.
+//
+// The whole head turns -- glass AND the painted housing around it, through the
+// one projection dash.js exports (`mirrorTurn`/`mirrorPersp`), which is what
+// lets the angle be this big. While only the glass turned, the swing had to
+// live inside the 7 design px of `MIRROR.inset` or the picture climbed out of
+// its frame, and that capped it near 10 degrees. A projective map takes nested
+// rectangles to nested quads, so once the frame turns WITH the glass the glass
+// is inside it at every angle and the cap is gone. Set to 65 on request -- the
+// head goes properly over rather than nodding.
+const MIR_TILT = 65;                      // degrees at either edge
+const mirTilt = { left: { now: 0, want: 0 }, right: { now: 0, want: 0 } };
+
+// Put away square. Zeroing the STATE and not just the transform is what makes a
+// housing that went away mid-swing come back flat: a mirror hidden under the
+// pointer never gets a `pointerleave`, so the want it was holding would be
+// waiting for it, and it would return at an angle nobody is still asking for.
+function mirPark(side, bar, el) {
+  mirTilt[side].now = mirTilt[side].want = 0;
+  // And the box with it: a housing that is not on screen must not go on
+  // claiming the patch of window it used to occupy.
+  mirBox[side] = null;
+  if (el) el.style.transform = '';
+  if (bar) bar.style.transform = '';
+}
+
+// WHERE A HOUSING RESTS, not where its glass currently is. placeMirrors fills
+// this in every frame from the untilted rect; the hide branches clear it.
+//
+// THE AIM CANNOT BE MEASURED OFF THE THING IT IS AIMING. A turned head is
+// foreshortened -- at MIR_TILT the glass projects to some 43% of its width -- so
+// hit-testing the element itself makes the target shrink as you turn it. Past a
+// few degrees the pointer ends up outside the glass, `pointerleave` fires, the
+// tilt eases back to square, the glass grows back under the pointer and it all
+// starts again: measured at 65 degrees as a mirror that would not turn at all,
+// reading a flat `rotateY(0deg)` at both edges while oscillating. The housing's
+// resting box is the one rectangle in this that holds still, so the pointer is
+// tested against that and `pointerleave` is not used at all.
+const mirBox = { left: null, right: null };
+
+function mirAim(side, clientX, clientY) {
+  const b = mirBox[side];
+  if (!b) { mirTilt[side].want = 0; return; }
+  const inside = clientX >= b.x && clientX <= b.x + b.w
+              && clientY >= b.y && clientY <= b.y + b.h;
+  // A MIRROR WITH ITS CHANNEL LIST OPEN IS A CONTROL, NOT A MIRROR. The list is
+  // pinned to the housing's rect and re-placed every frame, so swinging the
+  // head on the way up to the menu would slide the menu itself. Reaching for a
+  // thing must not move it, which is the rule §10.4 settled for the monitor
+  // over the transport bar, arrived at here from the other direction.
+  if (!inside || (side === 'right' && !chanEl.hidden)) {
+    mirTilt[side].want = 0;
+    return;
+  }
+  const t = (clientX - (b.x + b.w / 2)) / (b.w / 2);
+  mirTilt[side].want = Math.max(-1, Math.min(1, t)) * MIR_TILT;
+}
+
+// One listener for both heads rather than four on elements that move: what is
+// being asked is "where is the pointer", and that is a property of the window.
+addEventListener('pointermove', ev => {
+  mirAim('left', ev.clientX, ev.clientY);
+  mirAim('right', ev.clientX, ev.clientY);
+});
+// The pointer leaving the window is not a pointer at 0,0 -- without this a head
+// stays over at whatever angle your hand was at when it went out to the tabs.
+addEventListener('pointerout', ev => {
+  if (ev.relatedTarget) return;
+  mirTilt.left.want = mirTilt.right.want = 0;
+});
+
 // ---- left: behind the scenes
 let camStream = null, camWant = false, camBusy = false;
 
@@ -5451,6 +5696,13 @@ function placeStage(dc) {
     const want = driving()
       ? '' : 'path("' + dashClip(cockpit.look, dc.width, dc.height, pr0) + '")';
     if (dc.dataset.clip !== want) { dc.dataset.clip = want; dc.style.clipPath = want; }
+    // The dial layer takes the SAME cut. It cannot steal a pointer event
+    // (pointer-events:none), so this is purely about what is painted -- but a
+    // layer that is not clipped with the canvas it was lifted out of would
+    // leave two dials hanging over a scene that had already covered the
+    // instrument panel they belong to.
+    const di = document.getElementById('dialcv');
+    if (di.dataset.clip !== want) { di.dataset.clip = want; di.style.clipPath = want; }
   }
   placePark(dc);
   // P is not on the stage at all -- it is the TV, grown (placePark above).
@@ -5626,6 +5878,9 @@ function placeMirrors(dc) {
     if (onStage(el) || !driving()) {
       if (!onStage(el)) el.hidden = true;
       b.hidden = true;
+      // Nothing is written to a stage-owned element -- homeCam/homeReel clear
+      // `cssText` at the handover, which takes the transform with it.
+      mirPark(side, b, onStage(el) ? null : el);
       if (el === mirvid) closeChan();
       continue;
     }
@@ -5633,7 +5888,7 @@ function placeMirrors(dc) {
     // housing. Two copies of that rule is how a video ends up floating over a
     // control panel that has already taken its place.
     if (!live || !mirrorClear(side, cockpit.look, monRows(cockpit), tvOn)) {
-      el.hidden = true; b.hidden = true;
+      el.hidden = true; b.hidden = true; mirPark(side, b, el);
       // A list left open over a housing that has gone is a menu for something
       // no longer on screen -- and at z-index 11 it would outrank the panel
       // that displaced it.
@@ -5647,7 +5902,7 @@ function placeMirrors(dc) {
     // playing at a negative coordinate: still decoding, still costing, and
     // impossible to see. Drop it instead.
     if (y + h < 0 || y > innerHeight || w < 24) {
-      el.hidden = true; b.hidden = true; continue;
+      el.hidden = true; b.hidden = true; mirPark(side, b, el); continue;
     }
     el.hidden = false; b.hidden = false;
     // Transparent exactly when there is nothing to show, so the canvas caption
@@ -5661,6 +5916,32 @@ function placeMirrors(dc) {
     const BAR = 18;
     b.style.left = x + 'px'; b.style.width = w + 'px';
     b.style.top = (y + h - BAR) + 'px'; b.style.height = BAR + 'px';
+    // Placed, then aimed. Both elements turn about the GLASS's centre line and
+    // through ONE vanishing point: `perspective()` written inside a transform
+    // takes that element's own transform-origin as the vanishing point, so a
+    // bar rotated about its own centre would foreshorten toward a point 70-odd
+    // px below the glass's and come unglued from the edge it is sitting on.
+    // Pushing the bar's origin up onto the glass's centre line is the same
+    // lesson §10.4 learned putting `perspective` on the wrapper instead of the
+    // pane -- one room, not two -- reached here without a wrapper, because
+    // these two are re-parented by rule 3 and cannot be wrapped.
+    //
+    // `mirrorPersp` is dash.js's, and it has to be: the housing around this
+    // glass is painted through the same distance and the same angle, and a
+    // vanishing point chosen independently at each end is a frame and a picture
+    // that disagree about which way the head is pointing.
+    // The housing's resting box: the glass grown by MIRROR.inset at whatever
+    // scale this window is drawing at. Published from here because this is
+    // where the untilted rect is known -- read off the element instead and it
+    // would already have the turn in it, which is the loop `mirAim` exists to
+    // stay out of.
+    const ins = (w / (MIRROR.w - MIRROR.inset * 2)) * MIRROR.inset;
+    mirBox[side] = { x: x - ins, y: y - ins, w: w + ins * 2, h: h + ins * 2 };
+    const rot = 'perspective(' + mirrorPersp(w).toFixed(1) + 'px)'
+              + ' rotateY(' + mirTilt[side].now.toFixed(2) + 'deg)';
+    el.style.transformOrigin = '50% 50%'; el.style.transform = rot;
+    b.style.transformOrigin = '50% ' + (BAR - h / 2).toFixed(1) + 'px';
+    b.style.transform = rot;
   }
   // Rides the housing rather than staying where it opened: the dash lifts with
   // the lean and a list pinned to stale coordinates would drift off it.
