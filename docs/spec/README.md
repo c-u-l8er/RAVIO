@@ -707,6 +707,487 @@ existed with **zero frontend callers** — the one record shown to every propose
 scorer was the one nobody could see. Putting it on a 40-foot billboard is the strongest
 possible correction.
 
+### 7.1 Pointer controls — BUILT 2026-08-05
+
+**A scrollable panel owns its own wheel.** The wheel handler scrubs the journal and
+called `preventDefault()` on every event, so a wheel over a list you had deliberately
+opened scrubbed the *road* and the list under the pointer did not move. Measured: eight
+notches over the history panel moved the odometer 0 mileposts; the same eight over the
+sky moved it 585 → 602. Reported against the history panel, but `#picker` is
+`overflow-y:auto` with a max-height too and had carried the defect for longer — which is
+why the test is *"can this element actually scroll right now"* rather than a list of the
+two panels known about today.
+
+**The sky is the stick.** The keyboard flies the ship and the keyboard only works while
+the document holds focus — which the embedded console takes for good the moment you click
+into it, a trap already recorded against the flight controls. The largest surface on
+screen did nothing at all. Press on empty sky and pull, and the offset becomes the same
+`tx`/`ty` the keys produce, through the same acceleration, damping and soft walls.
+
+It is a **stick, not a handle**, and that is the same judgement the scrub already made:
+dragging the ship's *position* would put it through the corridor wall in one frame. With
+flight, the value was never the problem — the derivative was. Full deflection is 140 px
+of pull; the drag sums with the keys and the sum is clamped, so two inputs agreeing
+cannot exceed one at full deflection.
+
+Three things it must refuse, each of which was built deliberately rather than discovered:
+
+- **It arms on empty sky only.** An instrument is a control and a sign is a thing you
+  open; starting a drag on either makes the click that follows ambiguous, and the
+  ambiguity would resolve differently depending on how steady your hand was.
+- **A drag does not open a page.** A drag ends in a click on the canvas, and opening a
+  page because you let go of the stick is the most annoying outcome available.
+- **The suppression is armed fresh on every press.** A drag released over another window
+  ends at `blur` and no click ever follows, so a flag that only cleared when consumed
+  would sit there and eat the next real click on a sign — a dead cockpit with nothing on
+  screen to explain it.
+
+**Signs lean out on hover** — `scale 1.07`, eased at `dt * 9`. Small on purpose: these
+are 84 px Arial Black plates sized to survive an encoder at 90 px wide (§6.3), so a big
+pop would be a legibility change as much as a hover state. Scaling the *group* takes the
+glow with it, and the raycast reads the world matrix, so the target grows along with the
+sign.
+
+### 7.2 The top-centre column, and the framed page's address — BUILT 2026-08-05
+
+**The top centre belongs to whatever you have chosen to look at.** It took three passes to
+say that in one sentence, and the first two fixed real collisions that were not the
+reported one.
+
+*Pass one — the flash.* The voice plate and the flash message were each absolutely
+positioned at a fixed percentage, `top: 2%` and `top: 12%`. Fine while the plate was an
+empty 40 px rectangle; not fine once it had contents. Measured at 1280×577 the plate runs
+12 → 336 px and the flash landed at 69, through the trail line and the buttons. **A
+percentage is a guess about a height.** They are one flex column now (`#topstack`) and the
+flash sits under whatever the plate currently is, open panels and all.
+
+*Pass two — the reading panel, which is what was actually reported.* `#readbox` is placed
+on the road's projected rectangle, which is the middle of the frame, and the plate runs
+down the same frame from 12 px. With the history open they overlap outright; with it
+closed there were **12 px of clearance that the panel's own geometry moves through as the
+road does** — a collision waiting on where the road happened to be, which is why it looked
+intermittent.
+
+*Pass three — leaning in.* At `look = 1` the monitor and its action rows rise into the top
+centre, and pressing `V` laid the caption straight across the console. The threshold is
+`0.35`, not a new number: it is the same one `hitTest` uses to decide the screen is
+aimable, so the plate clears the monitor on exactly the lean where the monitor becomes the
+thing you are working with.
+
+*Pass four — stop enumerating and start measuring.* The three passes above are three
+guesses at a list of states, and the list was wrong every time, each time in a state or at
+a window size that had not been tried. The fourth report was **the plate against the
+dashboard monitor with the history panel open**: the plate is `top: 2%` with its height set
+by its contents, so opening HISTORY takes it from ~140 px to 400–730 px, and the dashboard
+is scaled by *width* — so on a wide window the monitor rises to meet it. At 1280×577 the
+plate reached 403 and the monitor started at 340. Neither `look > 0.35` nor any other
+condition on the list had anything to say about that, because the collision is between the
+plate's own *content height* and a canvas rect, and no list of modes describes it.
+
+`placeTopStack()` now asks the geometry instead:
+
+- **A page or the TV** owns the whole screen, so the plate hides. That is the "you are
+  reading, not flying" case and hiding is the right answer.
+- **The monitor is a ceiling, not a trigger.** The first version of the measured pass
+  hid the plate whenever the monitor touched it — which meant pressing HISTORY made the
+  history *vanish* at 2560×900. Worse than the overlap it avoided. The scrollable panel is
+  now given the room that actually exists (`avail − rest`, solved against the stack's
+  current height so it stays right as the caption rewraps) and scrolls inside it.
+- **Only when there is no room at all** — leaned in, monitor at the top of the frame,
+  `avail < 96 px` — does the plate go.
+
+The monitor's rect comes from the same `tvRect()` projection `placeTv()` pins the iframe
+to, so the drawing and the test cannot disagree. It is worth naming why this was hard to
+find: **the monitor is painted on the canvas and has no DOM box**, so every scan of the
+document for overlapping elements came back clean at every size.
+
+Verified with both panels open at **1280×577, 1600×700, 2560×900, 2560×1080, 1920×1000,
+2560×1400 and 3440×1440** — plate shown and clear of the monitor at every one, all 16
+history rows present and scrolling — plus hidden for the lean, for a page, and for the TV,
+and visible again after each.
+
+*Pass six — the actual answer, and it was in `dash.js` the whole time.* **The box under the
+caption is the top-centre pill** — `TRAAVIIS · <LANE> IS ON`, the milepost in 52px Arial
+Black, `HOLDING STRAIGHT · quiet` — the milepost readout that sits where the year used to
+be. It is painted on the dash canvas at design-space `(700, 40, 520×92)`, dead centre at
+the top, which is exactly where the voice plate was put.
+
+**Two bordered boxes in the same place, one of them with no element to find.** That is why
+six rounds of scanning the document came back clean at every window size: the pill has no
+`getBoundingClientRect`, no computed style, nothing to enumerate. It is pixels.
+
+It is also **aspect-dependent, which is why it never appeared in testing.** The dash is
+drawn in a 1920×1080 design space mapped by `s = W / DW`, so at 16:9 the whole design fits
+and the pill lands at y 40–132. At the 2.22 aspect of the test window the dash overflows
+the top and the pill is at y **−55** — off-screen entirely. Every measurement taken here
+was in a window where the thing being reported did not exist.
+
+`pillRect()` is exported now, on the same principle as `monRect`/`tvRect`: the code that
+draws it and the code that avoids it read one definition. `placeTopStack()` puts the plate
+10 px under the pill's measured bottom, so they are **a column** — which is what was asked
+for six messages ago — and the plate rides up with the pill as the lean lifts the dash,
+falling back to the CSS `top: 2%` at aspects where the pill is off-screen.
+
+Verified at 1920×1080 (pill 40–132, plate 142–253), 2560×1440 (pill 53–176, plate
+186–297) and 1280×577 (pill off-screen, plate at 12), plus a full lean sweep in both
+directions: gap holds at 10 px throughout, **no overlap at any point**.
+
+#### The two passes before it, which were wrong about the cause
+
+Both were built on misreadings of the same screenshots, and both are behaviour changes
+that were never asked for. They are defensible on their own merits and are kept for now,
+but they are **not** what fixed the reported bug and should be reverted on request.
+
+**The box overlapping the plate was read as a billboard.** It was not — but the
+investigation did turn up something real: boards run all the way onto the camera plane and
+clip through it, so in the last stretch a sign is larger than the frame and is no longer a
+sign at all.
+
+Boards run all the way onto the camera plane and clip through it. In the last stretch a
+sign is larger than the frame, so it is not a sign any more; it is a bordered rectangle
+filling the top of the screen. **No amount of DOM scanning could ever have found this**,
+which is exactly why four passes missed it: a sign has no element, no rect, no
+`getComputedStyle` — it is geometry, and the document knows nothing about it.
+
+The fix is a pass-by fade, and it is stated in **how much of the frame the sign covers**
+rather than in raw distance — that is the quantity that decides whether it is a sign or an
+obstruction, and unlike a distance it does not change meaning when the window is reshaped.
+Full strength up to a third of the frame, gone by three fifths, off the same
+`signFillDistance()` solve the zoom stops at, so the two cannot disagree.
+
+Measured over 400 samples of flight, peak opacity per fill bucket:
+
+| frame fill | 0–30% | 30–40% | 40–50% | 50–60% | 60%+ |
+|---|---|---|---|---|---|
+| max opacity | 1.00 | 0.69 | 0.63 | 0.22 | 0.00 |
+
+Nothing is lost by it: closer than that a sign cannot be read anyway, and the clutter it
+adds is what §6.3 spends its length arguing against. **The board you flew to is exempt** —
+the zoom deliberately parks inside this window (verified at 81% fill, opacity 1), and
+dissolving the sign you closed on would be the bait and switch `openAd()` already refuses.
+Faded boards also drop out of the raycast: three.js hit-tests a mesh handed to it directly
+whether or not it is visible, so without that you could click a sign that was no longer
+there.
+
+*Two numbers to turn if the fade is wrong in either direction:* the `0.60` and `0.35`
+passed to `signFillDistance()` — gone-by and full-until, as fractions of the frame.
+
+*Verification honesty:* the fade **law** was measured — opacity against projected size,
+which needs only distance and panel geometry. Where a sign lands **on screen** was not:
+`project()` reads `matrixWorldInverse`, which three.js refreshes while rendering, and on a
+box with no GPU nothing renders. The probe forces the matrices current so it answers the
+same headless, but the position half of it is unverified against a real frame.
+
+The corner panels stay up throughout: they do not reach the middle, and knowing which lane
+you are stopped in is worth having. It is the top centre that is contested, because that
+is where a page goes.
+
+It hides `#topstack` and not `#say`: `visibility: hidden` still reserves the plate's
+300-odd px inside the column, so hiding the plate alone would put the flash a third of the
+way down an otherwise empty screen — and it is `visibility` rather than `display` so the
+box stays measurable while hidden, which the geometry test depends on.
+
+**The monitor glows under the pointer — as an instrument, not as a page.** It is
+deliberately *not* on the open frame: a page you are already reading does not need to be
+told it is under the pointer. Drawn in `dash.js` as a shadowed stroke outside the screen
+clip, plus a brighter top stop on the glass gradient, so the whole panel responds rather
+than just its outline.
+
+**The glow needed `hitTest` changed, and the first version of this entry was measured in
+the wrong place.** `monitor` was gated on `look > 0.35`, so the screen was only aimable
+while leaning in — and the first measurement was taken there, on one of the few pixels the
+action rows do not cover. Measured in the state you are actually in most of the time,
+*flying*, at `look = 0`: `monitor` appeared **0 times across the whole frame**, and the
+glass returned `lookToggle` like the rest of the dash face. Pointing at the screen did
+nothing and hovering it could not light anything up, which is what was reported.
+
+The lean gate is gone: the screen is aimable at any lean, `0 → 2304` hit points while
+flying, and the glow measures **18 → 209** peak blue on the edge. The rows stay gated,
+because the rows are only drawn while leaning in. **This does change what a click does** —
+clicking the screen while flying now opens the lane page instead of toggling the lean. The
+rest of the dash face still toggles it, and a glow on something a click does not open
+would be an affordance that lies.
+
+#### `#tvbar` — the address bar, and why it is not on the canvas
+
+The framed page had no chrome and nothing on screen said what it was. That is worse here
+than in a browser, because these pages are **proxied**: they navigate like local pages, so
+`cockpit.tv.url` is the address that was *dialled* and stops being the address you are
+looking at after one click.
+
+The obvious home was the dashboard's existing header — the `traaviis.com` + ON AIR strip
+above the screen rect. **Measured, that position is unusable while a page is up:** at full
+lean and 1280×577 the screen rect starts at `y = -106`, so the header line lands at `-122`
+and is never drawn; and anywhere lower is behind the iframe, which is DOM at `z-index 9`
+against the dash canvas at `6`. So the bar is DOM, positioned by `placeTv()` off the same
+rect the frame is pinned to, clamped to `top ≥ 0` — an address bar you cannot see is not
+an address bar. Clamped, it lies over the page's own top edge, which is why it takes no
+pointer events.
+
+It shows where the page **really lives**, not where the bridge keeps it: `/ext/<host>/…`
+is un-proxied back to `https://<host>/…`, because putting our own plumbing in the address
+bar would be showing the proxy as if it were the site. The hash is included — on a
+one-page anchor site, which `code.traaviis.com` is, it is the only part that ever changes,
+and a bar that never moved on the site it was built for would read as broken rather than
+static. Verified following the frame through an anchor click and a path navigation.
+
+The console gets the same treatment, and needed the bridge's help to get it. `/console`
+first read `amp console · /` — **a label where an address was asked for, and you cannot
+copy a label into another window.** `server.py` binds 8787 and bumps to the next free
+port, so only the bridge knows which one answered; it now publishes `console_base` in
+`world.json` and the bar reads `http://127.0.0.1:8787/`.
+
+**It is an `<input>`, and it goes where you type.** Editable, select-all on focus, Enter to
+navigate — the frame, not the tab, and to the *proxy path*, because leaving the bridge's
+origin would end the same-origin access the bar depends on to read the address back.
+`proxyForUrl()` is the inverse of the un-proxy: a bare host gets `https://`, a
+`console_base` address becomes `/console/…`, anything else becomes `/ext/<host>/…`.
+
+Two things it must do that are not obvious:
+
+- **Stop writing to the field while you are typing in it.** `placeTv()` runs every frame;
+  writing the frame's address in unconditionally overwrote each keystroke as it landed and
+  the bar could not be edited at all.
+- **Refuse what is not an address.** `new URL()` is far more permissive than a browser bar
+  — it accepted the sentence *"what should we do about 3 and 7 west"* and percent-encoded
+  it into a hostname, giving `https://what%20should%20we%20…/`: a plausible-looking
+  address for a navigation that could only fail, with nothing said about why. The hostname
+  now has to be a dotted name, `localhost`, or a bracketed IPv6 literal. Verified across
+  eight inputs; the four malformed ones flash a refusal and navigate nowhere.
+
+No border, no radius, no focus ring. An address bar is chrome, and an accent frame around
+the top of every page is a second thing competing with the page for attention.
+
+#### Why the address looked frozen — three separate causes
+
+1. **The proxy only rewrote root-absolute links.** `href="/x"` became `/ext/<host>/x`, but a
+   fully-qualified `https://<host>/x` — which pages commonly use to link to themselves, and
+   which `code.traaviis.com` does — passed through untouched and sent the frame **out of
+   the bridge's origin.** That loses same-origin, which is the entire reason for proxying:
+   the frame's own fetches start failing and the cockpit can no longer read its location,
+   so the bar freezes on whatever was last dialled. Now rewritten for every allowlisted
+   host; a link to the rest of the web stays a link to the rest of the web.
+2. **Off-origin fell back to the dialled URL.** Silently showing the address you *asked
+   for* while the frame is somewhere else is worse than showing nothing: it is wrong with
+   complete confidence. The bar now empties and says `a page outside the bridge — its
+   address cannot be read`.
+3. **Re-picking the same screen could not recover.** The stray navigation happens *inside*
+   the frame, so `tv.src` is never touched and `dataset.url` still matched the screen being
+   re-picked — nothing was re-set and the screen stayed stuck on the external page. A
+   one-shot `tvForce` on an explicit pick fixes it. It is deliberately not a per-frame
+   "is it off-origin" test: `placeTv` runs every frame, and re-assigning `src` mid-load
+   would restart that load forever.
+
+**The amp console is a genuine exception and not a bug.** It is a single-page app that
+navigates by calling `select()` and `showTab()` — verified: clicking its tabs leaves
+`location.href` completely unchanged. There is no URL for the bar to follow, and inventing
+`?lane=&tab=` would be fabricating an address that does nothing if pasted.
+
+*Defect introduced and removed in the same pass, recorded because the class is nasty:* the
+off-origin sentinel was first written as a string containing a literal **NUL byte**, which
+made `index.html` read as *binary* to `grep` and every other line-based tool — searches
+silently returned nothing. It is an object compared by identity now.
+
+### 7.3 Two defects in the reading phase — FIXED 2026-08-05
+
+**Clicking a billboard flew the road first, then turned for the sign.** `holdT` eases the
+forward travel to a stop at rate 3.5 — about 300 ms — and `zoomT` eases the dolly *in*
+slower still at 2.2, deliberately, because a fast dolly onto a sign reads as a jump cut.
+For that first third of a second the ship was therefore still running down the road while
+the dolly had barely started: **two movements, where the click promised one.**
+
+A sign read now stops the road travel *at once* (`holdT = 1`). Measured over the 600 ms
+after the click, forward `drive` advance: **0.0 at every sample**, against **0.3 → 1.3**
+for a road read. Road and dash reads keep the eased stop, and should: there the
+deceleration *is* the transition — the road folds up as you slow onto it — and nothing
+else is moving for it to disagree with.
+
+**Then the approach itself was in the wrong order: across, then in.** The distance close
+and the lateral alignment both ran on `zoomT`, so the ship began sliding sideways while it
+was still far out — and far out is exactly where the sign field is densest, because every
+other billboard is still between you and the one you picked. You crossed the field
+diagonally and flew through the signs on the way.
+
+The sidestep is now held back to the last 45% of the zoom (`LAT_FROM = 0.55`,
+smoothstepped so the alignment eases in rather than announcing itself as a second
+movement). **Closing the distance first keeps the ship in the corridor, where there is
+nothing to hit**, and leaves a short step across at the end once the neighbours are
+behind you. Measured on a real click: `zoomT` 0.23 → 0.56 with `ship.x` at
+**144.0 → 144.3** — no lateral motion at all — then the crossover to 330 (the sign's own
+x) over the back half.
+
+*Not established:* that nothing is clipped on the way in. This was measured as ship
+position against zoom progress, on a machine with no GPU — the geometric argument is that
+the corridor is empty and the signs are beside it, not that a render was inspected.
+
+**Then the sidestep itself was janky at the end, and the form was the reason.**
+`ship.x += (target - ship.x) * rate` is a per-frame lerp, and the `rate` was itself ramping
+to 1 — **a rate of 1 means "cover the whole remaining gap in this frame."** So the last
+stretch was not an ease at all: the ship crawled, jumped the remainder in a frame or two,
+and stopped dead. The bank is derived from the lateral rate, so the roll spiked with it.
+It was also frame-rate dependent: a per-frame factor with no `dt` in it covers more ground
+per second the faster the machine draws.
+
+It now interpolates *absolutely* between two fixed endpoints — the ship's position when
+the sidestep began, and the sign — on the same smoothstep. The board holds station while
+zoomed, so both ends are fixed and the path cannot wobble. Measured lateral speed through
+the step: **6 → 155 → 300 → 354 → 370 peak → 356 → 296 → 188 → 76 → 12 → 2**, landing
+exactly on the sign's x. A bell, with no spike at the end.
+
+**The billboard's amber survived into the next panel.** `openSign()` put an `ad` class on
+`#readbox` for the advert dressing, and `openReading()` cleared `inspect` and not `ad`. So
+opening an advert, closing it, and clicking the road gave you the road's contents wearing
+the billboard's amber background and header — the sign's border, still up over the road.
+
+The fix is not "also remove `ad` there". Every opener was cleaning up after the openers it
+happened to know about, and that arrangement produces exactly this bug once per new
+opener. One `dressBox('ad' | 'inspect' | 'plain')` now sets **every** class on every open.
+**A toggle per class cannot leak; a remove-the-one-I-know-about cannot help it.**
+
+#### The finding that limits it: `lookToggle` outranks the scene
+
+Hover and click both require `hitTest()` to return nothing, and at **1280×577** the
+`lookToggle` band covers `y ≥ 334` — **1566 of ~4900 sampled points, including every
+single point where a sign was pickable.** At that window height a sign cannot be hovered
+*or* clicked; the click toggles the look instead. Flying the ship to the corridor floor
+lifted the signs clear and 4117 sign points became reachable, which is how the hover was
+measured at all.
+
+This is **pre-existing and not a consequence of the hover work** — but it means "click the
+sign to open it" (§6.4, and the commit that named it *"the thing you click is the thing
+that becomes the page"*) is height-dependent in a way nothing states. Either `lookToggle`
+should yield to a scene hit, or it should stop claiming a third of the frame. **Not
+changed here**, because it is a change to what a click *does* and that deserves its own
+decision.
+
+### 7.4 The milepost tape — BUILT 2026-08-06
+
+The odometer was a **number**, and a number is the one readout that cannot be wrong and
+cannot be useful. `1,043` says how far without saying where the work was, how much of the
+road behind you is empty, how far back the journal even reaches, or how to get to any of
+it. And every other control on the ship is **relative** — a held key, a wheel notch, an
+impulse — so *"put me at 812"* was not expressible at all.
+
+Clicking `MILEPOST` (or pressing **O**) opens a strip under it: the overview and the
+absolute control in one instrument. That pairing is what every scrubbed timeline
+converges on — an overview readable at a glance, a preview under the pointer so you can
+aim without committing, and a pick that moves you there.
+
+#### What it draws, and the distinction that is load-bearing
+
+One column per CSS pixel over `[oldest held … head]`, coloured by the **loudest** kind in
+the column — `act` > `direction` > `note` > *unknown* > `board` > `state` > `quiet`. Max,
+never mean: with §8's measured 79% quiet an averaged column erases exactly the `act` you
+are hunting for. A column holding more than one recorded row gets a white cap, so a busy
+stretch cannot masquerade as a single event.
+
+Three states, and **they are three, not two**:
+
+| Mark | Means |
+|---|---|
+| coloured tick, 2px, height by kind | a row the harness recorded |
+| dim band, 1px | **quiet** — held, and nothing happened. §8: a real answer |
+| faint hatch | **not held** — `world.json` returns a window, and before it there is road we have no record of |
+
+Collapsing the last two would be invariant 6 in a costume. The hover card keeps the same
+distinction in words: *"quiet — the harness recorded nothing here"* versus *"outside the
+journal window — no record held"*.
+
+#### The defect that proves the distinction is hard to get right
+
+Coverage was first decided by **bucketing rows into columns** — a column with no row in it
+was drawn as not-held. That is a different question than the one being asked, and it
+breaks the moment the strip is wider than the range is long: at 300 mileposts across 430
+pixels **roughly a third of the columns receive no row at all, purely from rounding**, and
+a journal with **no gaps in it rendered as a dotted line**. A hole in the data that was
+really a hole in the arithmetic — the worst available defect for an instrument whose whole
+job is to say what is and is not known.
+
+Coverage is now decided **per milepost** (`tot[]`/`hav[]` over `lo…hi`), and a column
+covering no whole milepost inherits its neighbour rather than claiming a gap: between two
+held mileposts there is no road missing to report.
+
+#### Controls
+
+| | |
+|---|---|
+| click a tick | fly there — snapped to the nearest recorded column within 4px, because a 1px tick is not a 1px target for a hand |
+| drag | scrub |
+| double-click | open the same reading page the road opens. One page, three ways in |
+| `№` field | go to an exact milepost, or be told why not: *"№ 99999 is outside the journal · 780–1080"* |
+| **`,`** / **`.`** | previous / next **recorded** milepost |
+| **O** / Esc / click away | open, close |
+
+`,`/`.` are the reason the tape earns its space. Measured on the live journal, **854 of
+1080 rows are quiet**, so "next milepost" is four times out of five a walk to another blank
+sign. Stepping between things that *happened* is what makes the road navigable rather
+than merely scrollable.
+
+#### A pick is a destination, not a jump
+
+`seekTo` is eased through `flyScrub()`, at `dt*7` — or `dt*24` while the pointer is still
+down, because then the tape is a scrubber and your hand **is** the derivative. This is the
+same lesson §7.1 already records against the held keys: *the value was never the problem,
+the derivative was.* Two consequences that are not optional:
+
+- The glide returns its delta through `flyScrub()` so **`drive` moves with it**. Writing
+  `shipM` directly slides the ship along the journal while the scenery stays put, and the
+  road you come back out to belongs to the milepost you left.
+- **Any hand on the scrub controls cancels the glide.** Otherwise picking a milepost and
+  then reaching for the wheel is two controls pulling the ship in opposite directions and
+  neither of them wins.
+
+The pending pick is drawn as a **hollow pink bug** on the same scale as the live cyan ship
+marker — the altitude-preselect idiom — so the gap between *asked for* and *at* is a
+distance you can see. The head is a solid amber wall labelled `NOW`: the newest milepost
+amp has written, and the one the ship is never allowed past (invariant 3).
+
+The legend lists **only the kinds this journal actually contains**. A fixed legend
+advertising six categories when the road has three reads as *"we looked and found none"*,
+which is a measurement nobody made.
+
+#### Four layout findings — the first pass shipped looking broken
+
+The behaviour was right and the panel still read as a fault. All four are the same shape:
+**a rule written for a corner readout, applied to a panel four times wider.**
+
+- **`.pick` was the wrong selector.** The picker was bound to `querySelectorAll('.pick')`,
+  but `.pick` is the *dressing* — dashed underline, pointer, hover tint — and the odometer
+  wears it now too. The milepost readout therefore called `openPicker(undefined)`, which
+  fetches the district list and hangs it under a panel with no room for it. Bound to
+  `.pick[data-open]`: **a control is identified by what it names, never by how it is
+  painted.**
+- **Right-aligned rows left ~300px of empty panel.** `MILEPOST`, the value, `ALT` and the
+  speed were all written to hug the right edge of a corner box. Opened, they hung on the
+  right of a 430px panel with a void beside them — the single biggest reason it looked
+  broken. `#odohd` / `#odosub` span the width while `.tapeon` is set, label one side and
+  value the other; closed, the corner readout is untouched, because it was never wrong.
+- **The strip needed a well.** 97% quiet means an unbacked strip is one hairline and four
+  ticks floating in panel background — it reads as an instrument that failed to load, not
+  as a quiet road. A backed, rounded well says *"this is the extent, and it is mostly
+  empty."* The outline is an **inset box-shadow, not a border**: `clientWidth`/
+  `clientHeight` exclude a border, so a 1px one silently shrinks the drawing surface to
+  428×56 while the paint code still lays out against 430×58.
+- **A CSS rule cannot beat a per-frame inline style, at any specificity.**
+  `#cockpit.tapeon #topstack { top:238px }` is `(2,1,0)` against `#topstack`'s `(1,0,0)`
+  and it lost every frame, because `placeTopStack()` writes `style.top` off the pill's
+  measured rect on every tick. Nothing in the DOM looked wrong; the rule was simply never
+  in the running. **The clearance belongs in that function**, beside the decision it is
+  part of — which is also where §7.2's own lesson already points: *a percentage is a guess
+  about a height; a column does not have to guess.*
+
+#### The card drops only when it actually collides
+
+`#topstack` is centred at `min(66ch,74vw)` and the opened odometer is right-anchored, so
+whether they meet **depends on the viewport**: at 1280×577 they overlap by 126px (two
+bordered rectangles, the exact defect §7.2 records), and at 1920×1080 they clear each
+other with 190px to spare. Narrowing the card cannot fix the first case — at 1000px there
+is no clearance to be had at any width.
+
+So `placeTopStack()` tests the rects and drops the card to `odo.bottom + 10` **only when
+they overlap horizontally**. Measured: card top `12 → 213` at 1280, unchanged at `142` at
+1920. A function that dropped it unconditionally would be inventing a collision to solve.
+
 ---
 
 ## 8. Quiet — **measured 2026-08-04, and it is the primary mode**
@@ -893,6 +1374,1037 @@ behaviour and it is also the best demo of the whole concept.
 Every write emits its own milepost row, so **an adjustment made from the dashboard
 appears on the next sign.** The world records that you touched it. That is the correct
 behaviour and it is also the best demo of the whole concept.
+
+### 10.1 The tube inspector, made readable — 2026-08-06
+
+The instrument panel that opens from a vacuum tube (`1`–`7`, or a click) had the right
+contents and the wrong shape. Every fault was **width**.
+
+| | before | after |
+|---|---|---|
+| panel | `2.2%` inset — **1836×1032** at 1920 | capped **1180×1000**, centred |
+| prose measure | ~250 characters to the line | ~55 in a card, `76ch` for the `why` |
+| 23 records | 23 identical full-width rows | cards in a `minmax(330px,1fr)` grid |
+| record body | `11px ui-monospace` | `12.5px` proportional |
+| short view | 280px of dead panel | body sizes to content, briefing takes the slack |
+
+The panel cap is in `panelTarget()`; **it is a cap on the panel, not on the type.** Chips,
+cards and controls all want the width — only running text has to be held to a column, and
+that belongs in CSS beside the type sizes. `panelTarget()` is reached only through
+`morphRect()`, i.e. only for `readSource === 'dash'`, so this changes the tube inspector
+and nothing else: the road read uses `readRect()` and the billboard uses `signRect()`.
+
+Five findings worth keeping:
+
+- **A cap is right for the long view and wrong for the short one.** `#readbody` was
+  `flex:1 1 auto`, so it claimed the slack unconditionally — and `evidence` on a lane
+  never judged past `spec` (the common case) printed four chips and a button row, then
+  held 280px of empty panel open above the conversation. `max-height:74%` + `flex:0 1 auto`
+  on the body, `flex:1 1 auto` on the briefing, is right for both.
+- **Monospace was costing more than it bought.** `sub` carries prose at least as often as
+  a path; *"The [&] stack is one bet, stated three ways"* was being set in 11px
+  ui-monospace. Nothing in a card is column-aligned, so the fixed advance bought nothing.
+- **Hover is not an affordance.** A drillable record announced itself only by tinting
+  under the pointer — findable one record at a time, never at a glance. It gets a `›`.
+- **Dashed at 1px is not a distinction.** Thirteen controls read as thirteen of the same
+  kind of button, five of which do something irreversible. Navigating ones now carry `↗`,
+  which says *leaves* rather than *acts* without touching amp's authored label.
+- **The lane was printed twice**, 900px apart — once in the subtitle, once in `.at` —
+  which reads as two facts that happen to agree rather than as one fact repeated.
+
+Everything is scoped to `#readbox.inspect`. The same `.sec`/`.rec`/`.rt`/`.rs`/`.rm`
+classes dress the **advert** panel, which is deliberately styled as the billboard it flew
+you to; card chrome there would be exactly the bait-and-switch `#readbox.ad` exists to
+prevent. Verified by opening a billboard after the change: still amber, still centred
+Arial Black, no cards.
+
+### 10.2 Signs are 25% bigger — 2026-08-06
+
+`PANEL_W/PANEL_H` `132×77 → 165×96.25`, aspect held exactly so `sign.js`'s 1024×600
+texture still maps square. It is the **only** statement of the size:
+`signFillDistance()` solves both the zoom stop and the pass-by fade from it, and
+`signRect()` projects the panel from it.
+
+Two consequences that fall out of that, rather than needing tuning:
+
+- **The reading panel does not change size.** The zoom stops at `signFillDistance(0.84)`
+  — a distance solved so the sign fills 84% of the frame *whatever* `PANEL_W/H` are. So
+  the billboard is 25% bigger as you fly past it, and identical once you are standing in
+  front of it. Same for the pass-by fade at `0.60`/`0.35`.
+- **`SIDE_X` is deliberately not scaled.** The corridor is the *work's* shape, not the
+  signage's. Half-width goes 66 → 82.5, so the inner edge sits at 247 units — still ~100
+  clear of the ship's own soft wall at ±144.
+
+Measured on the live world rather than asserted: at 2435 units the projected width is
+**59px**, against 58.6 predicted for 165 and 46.8 for 132. The scene geometry reads
+`PlaneGeometry width: 165, height: 96.25`.
+### 10.25 The panel was sized by the wrong list — FIXED 2026-08-06
+
+Reported as *"clicking on the dash opens the controls panel, which is now broken because of
+the mirrors."* The mirrors inherited the fault; they did not cause it.
+
+`monRect()` took `nActions` and sized the panel `130 + rows*78`. But `drawMonitor()` renders
+`screens.concat(actions)` and `hitTest()` indexes into the same list — so **the panel was
+sized by actions and drawn with screens plus actions.** On a lane with screens and no
+controls, which is exactly what a lane whose console is unreachable looks like, it sized
+for **one** row and drew **two**.
+
+Measured on `core`/TRAAVIIS: 2 screens, 0 actions. One wrong number, three faults:
+
+| reader | got |
+|---|---|
+| `drawMonitor` | rows drawn past the bottom of its own panel |
+| `hitTest` | a click region that did not match what was drawn |
+| `mirrorClear` | the panel believed to stop **78px above** where it did |
+
+That third one is the report. The left housing's fitting starts at design `y 517`; the
+mis-sized panel ended at `508`, so the clearance test passed and the mirror stayed up over
+a panel that actually reached `586`. Proven both ways:
+
+```
+monRows(2 screens, 0 actions) = 2
+left clear at look=1: false      <- correct: the mirror hides
+left clear at look=1, nRows=0: true   <- the old number: it stayed
+```
+
+Fixed at the source, `monRows(st)`, so all four readers get one answer.
+
+A second defect was hiding underneath it: **`no controls available — the console is not
+reachable` was drawn at a fixed `m.y + 110`**, before the rows, which is inside row 0 — so
+the sentence printed straight through *"the code editor · amp console"*. It is a statement
+about the ACTIONS, so it now draws after the rows, in the slot the first action row would
+have taken, and only when it fits.
+
+### 10.28 `traaviis.com` is a control — BUILT 2026-08-06
+
+The station label on the bezel was a caption. It sits *above* the monitor rect, so it was
+outside every hit region — `hitTest` fell through to *"the click was meant for the world
+behind it"* and picked a billboard. It now always opens the controls.
+
+Two things make "always" the hard part, and neither is the hit region:
+
+- **A destination, not a toggle.** `lookToggle` is the toggle; pressing this twice must not
+  close what you pressed it to see. A destination that closes on the second press is a
+  toggle wearing a label.
+- **Clearing `cockpit.tv` is the load-bearing half.** A page survives closing on purpose —
+  that is exactly what makes `V` bring the same one back — so leaning in with one remembered
+  shows the **page**, not the menu. Without this, the control you pressed to see the controls
+  would hide them behind a website. The menu lists the screens, so putting it back is one
+  click from there.
+
+Measured: load a page, come back out (`tv.hidden = true`, page still remembered), click the
+label → `pageUp: false` and both screen rows on screen.
+
+Offered only when no page is up, matching where `drawMonitor` draws it — the one state in
+which the menu it opens is the thing that would appear. And it says it is a control on
+approach: underlined, brightened, `CONTROLS` fading in beside it, pointer cursor. **A label
+that acts on click and never says so is the same defect the dials had.**
+
+### 10.26 A lane the console does not have — FIXED 2026-08-06
+
+Reported as *"it says no controls available, the console is not reachable."* The console was
+reachable. It was answering on `127.0.0.1:8787` the whole time, and the sentence was
+invented.
+
+Pulling the thread found three faults stacked on each other.
+
+**1. The roster was never pruned.** `World.lanes` was written into on every `/api/state` and
+never cleared, so every lane the console had *ever* shown stayed in it wearing whichever
+workspace was current when it was last seen. Measured: amp's `core` has **8** lanes and the
+cockpit offered **12** — the extra four (TRAAVIIS, TRVM, WRL, WRLM) live in
+`ws/substrate/config.json`. It is replaced now, not merged. The rest of the portfolio is
+unaffected: `roster()` still unions the live set with every `config.json` on disk, which is
+where the other 23 lanes and their real districts come from.
+
+This breaks the picker's own stated rule — *offering a lane the console cannot act on is
+offering a control that will refuse*.
+
+**2. The refusal was thrown away.** With TRAAVIIS selected in `core`, amp answered
+`{"ok": false, "error": "unknown lane 'TRAAVIIS'"}`. `/controls.json` dropped that and
+returned `actions: []` with `console: true` — the reason was already known and discarded one
+layer before the thing that needed it. It now carries `why`.
+
+**3. The dash guessed a cause.** `no controls available — the console is not reachable` was
+one hard-coded string printed whenever the action list was empty, for any reason. It now
+says which nothing it is:
+
+| condition | line |
+|---|---|
+| `console === false` | `no controls — the console is not reachable` |
+| amp gave a reason | `no controls — unknown lane 'TRAAVIIS'` |
+| reachable, no reason | `no controls published for this lane at this stage` |
+
+**A cause nobody measured is invariant 6 in the one place a pilot goes to find out what is
+wrong**, and a *wrong* reason is worse than none — it sends you to look at the console
+instead of at the lane.
+
+### 10.27 The evidence tube listed the wrong rulings, as file names — FIXED 2026-08-06
+
+Reported as *"the evidence vacuum tube modal doesn't have items that are clickable, it is
+just a list of file names."* Three faults in one list, all measured live:
+
+- **Not this lane.** `/api/rulings?lane=` accepts the parameter and ignores it —
+  `server.py:3310` calls `rulings_payload()` with no argument. Asking for KILN returned nine
+  rulings belonging to `wrlm`, `wrl`, `pulse`, `trvm`, `traaviis` and `docs`, and the tube
+  presented them as KILN's evidence. Filtered in the bridge, since the console will not.
+- **A file name is not a title.** A row is `{name, lane, size, mtime}`, so the generic
+  `_first_text` titled every record `wrlm-cc5f2d669f2.md`. Each ruling's own first line says
+  what it is: `# GPT-5.6 consult: traaviis`, with `- model:` and `- opened:` under it.
+- **Nothing to open.** A record without a `rating` was inert, so the most loaded rating on
+  the dash was a wall of `.md` you could not read. Each now carries `open`, `/ruling.json`
+  serves the text, and the panel renders it as a **document** — `pre`, its own line breaks,
+  an 82ch measure. It is markdown amp wrote; reflowing it would rearrange a record.
+
+Fetching each ruling's text is only affordable because the **lane filter runs first** — a
+handful of localhost reads, not ninety.
+
+Measured after: `TRAAVIIS → 1`, `WRL → 2`, `PULSE → 2`, `KILN → 0`. Zero is now the honest
+answer where nine wrong ones used to be, and the panel already says *"no records behind this
+yet"* rather than inventing a list.
+
+### 10.3 The mirrors — BUILT 2026-08-06
+
+Two housings on stalks, mounted at the outer top corners of the hood and extending well
+**above** it. Each centres on one of the two big dials (evidence at 176, drive at 1744),
+because a stalk has to come from somewhere and the dial bosses are the only structure out
+there. Design space, like everything else, so the pair holds its place through every lean
+and every window shape.
+
+| | left | right |
+|---|---|---|
+| shows | this machine's camera | the c u l8er reel |
+| source | `getUserMedia`, video only | real mp4s off `c-u-l8er.link` |
+| default | **off** | playing, muted |
+| controls | click the glass, the bar, or **K** | click / `⏭` / `🔇`, on hover |
+
+**Canvas paints the fitting; DOM plays the picture.** `dash.js` draws the housing, the
+stalk and the label; `mirrorRect()` hands back the glass in canvas pixels from the same
+constants it drew with, and `placeMirrors()` pins a `<video>` into it. Exactly the
+arrangement the monitor already uses for its iframe — one layout, not two. They are placed
+from inside `placeTv()`, which already decides whether a page has taken the frame, so the
+mirrors go when the HUD goes from one decision rather than a second copy of it.
+
+#### The reel is read off the site, not inferred from it
+
+Track 1 is `01.film.mp4` and track 2 is `02.film.mp4`, which makes *"position N is
+NN.film.mp4"* look like a rule. It is a guess checked against two of twenty-eight, and a
+guess that silently plays the wrong video is worse than a mirror that says it could not
+find the reel. So both halves come from the site: the homepage publishes a schema.org
+`ItemList` of every watch page, and **each watch page names its own `<video src>`**.
+`GET /culater.json` does the 29 requests once and caches to `.ravio/culater.json`.
+
+`c-u-l8er.link` is deliberately **not** added to `EXT_HOSTS`. The proxy exists so the TV's
+frame keeps the bridge's origin — the console fetches same-origin and the address bar has
+to read the location. A mirror does neither; it plays an mp4, which is a plain media load.
+Fewer things routed through the bridge, not more.
+
+#### The defect the first run produced, and what it changed
+
+The first discovery returned **27 of 28** and reported `ok: true`. The missing page
+(`telefoldal/on-and-on`) was fine — it fetched perfectly on the next attempt, so it was a
+transient blip — but `except: continue` had swallowed it, and the reel would have been
+short forever with nothing saying so. Three changes, all of them the same principle:
+
+- **one retry**, which is what the failure actually needed;
+- every skip is **named** in a `missed[]` with its reason, and the renderer flashes
+  `reel · N of M videos` when the catalogue came back short;
+- a short catalogue gets a **600s TTL instead of 43200**, so a network blip cannot make a
+  video disappear for the rest of the day.
+
+Re-run: `listed=28 got=28 missed=0`, 14 per album.
+
+#### Four channels, not one flat list
+
+Clicking the track name opens a selector:
+
+| channel | is |
+|---|---|
+| `TRAVELMONSTR` | 14 videos, **album order** |
+| `TELEFOLDAL` | 14 videos, album order |
+| `SHUFFLE` | all 28, dealt at random across both |
+| `W.W.W. RAVIO` | *Wicked Wide Window Radio Waves* — the full hour, from `/ravio/` |
+
+**W.W.W. RAVIO is its own channel, not a row in `videos`.** It is not an album track, and
+shuffling songs should not deal an hour. It is also discovered differently: its `<video>`
+tag carries **no `src` at all** — the page sets it from script — so the bridge reads the
+URLs the page holds rather than the tag, and takes **both** of them. `/ravio/` ships a CDN
+copy and a local one and falls back between them on error; a mirror that only knew the
+first would go dark exactly where the site would have kept playing, so the renderer does
+the same fallback before it gives up on a track.
+
+`reel` (the catalogue) and `queue` (what is being played out of it) are now two lists.
+They were one while there was one channel, and keeping them one would mean SHUFFLE had to
+reorder the catalogue itself — which destroys the album order the album channels are
+entirely made of. Fisher-Yates on a **copy**, for the same reason.
+
+Three rules that fall out of having channels at all:
+
+- **Wrapping past the end of SHUFFLE deals again.** Otherwise "random" is one permutation
+  you watch forever.
+- **A restored channel has to be one the catalogue can fill.** A saved SHUFFLE against an
+  empty reel, or RAVIO with the broadcast down, would restore you onto a dead channel and
+  read as the mirror having failed. The saved *position* is likewise never restored for
+  SHUFFLE — that queue was dealt fresh this load, so an index from the last one means
+  nothing.
+- **A channel with nothing behind it is still listed**, greyed, saying `unreachable` or
+  `none`. Hiding it would claim the site has three channels when it has four and one is
+  down.
+
+The list is placed by `placeMirrors()` off the same rect everything else in the housing is
+placed with, so it rides the lean instead of being left at the coordinates it opened at;
+it flips below the glass when there is no sky above it; and it closes when the housing
+loses its air, because a menu at z-index 11 for a mirror that is gone would outrank the
+panel that displaced it.
+
+#### A hidden page does not narrate — FIXED 2026-08-06
+
+§11.5 elects the **lowest live sid**, over a `BroadcastChannel`. Two things that rule cannot
+see, both observed on this bridge:
+
+- **It is blind to whether anyone is looking.** A 13.5-hour-old viewer at `hidden_frac: 1`
+  with `info: null` (no GL context, running at the 1fps watchdog rate) held sid `50a7c7ac`
+  against the visible window's `fb4359bc` — so within one browser it would have taken the
+  voice from the window actually being watched.
+- **`BroadcastChannel` does not cross browser profiles.** In a different browser it saw no
+  peers at all, self-elected, and popped `/narration.json` in parallel — draining lines the
+  visible page never got. That is §11's *"N tabs spoke N different sentences and drained
+  each other's lines"*, in the one configuration the bus was never able to fix.
+
+So visibility is announced on the `alive` beat, `narratorSet()` is the live set minus
+everything hidden, and `isNarrator()` requires this page to be visible. The bus can only fix
+the first case; **refusing to narrate while hidden fixes both, because it needs no agreement
+with anyone.** `visibilitychange` announces immediately rather than waiting up to two
+seconds, and stops a clip already playing — a page that has just disqualified itself should
+not finish its sentence into a window nobody is looking at.
+
+If nothing is visible, nothing narrates. That is the right answer rather than a gap:
+narration exists to be heard, and a page nobody is looking at should not be draining a queue
+that pops.
+
+#### Ducking — and the reading of §11 that was wrong
+
+The reel is muted by default, because a browser will not autoplay audio without a gesture.
+The first version went further: **unmuting the reel muted the narrator**, on the reading
+that §11's ONE VOICE AT A TIME covers any second source.
+
+**That reading was wrong.** §11 is about two *narrators* saying different sentences over
+each other, where the loss is comprehension of both. Music under a voice is the case every
+broadcast desk already solved — turn one down, not off — and silencing the briefing to hear
+a song trades away the thing the cockpit is for. Corrected 2026-08-06 on report.
+
+So the reel **ducks to 0.18 while any TTS is speaking** and comes back after. Fast attack
+(120ms), slow release (420ms): the voice must not be stepped on, and the music must not
+lurch back the instant a sentence ends. Ramped in steps rather than assigned, because a
+hard cut on music reads as a dropout.
+
+The hooks are the two places sound actually starts — `audioEl.play()` for Voicebox and
+`speechSynthesis.speak()` for the browser voice — and `end()`, which **every** path exits
+through, including abort, error, the 90s guard and `stopSpeaking()`. That is why muting
+mid-sentence releases the duck instead of stranding the music at 0.18. It also means the
+duck fires when there is *sound*, not when there is an intention: a Voicebox line spends
+~1s in synthesis first, and ducking for a synthesis that then fails would be ducking for
+nothing.
+
+**Every tab ducks, not just the one making the sound.** Only the elected narrator speaks
+(§11.5), but every tab is playing its own reel through the same speakers — so `duck`/
+`unduck` go over the same `BroadcastChannel` the captions use, with a `fromBus` flag so a
+relayed duck does not re-announce itself. A tab that dies mid-sentence cannot strand the
+others: the same 90s the utterance guard uses releases it.
+
+#### Sound persists — and the refusal that made me not save it
+
+The first version refused to save the sound setting, on the grounds that a browser will not
+autoplay audio without a gesture, so restoring it would reject `play()` and leave the mirror
+not playing at all. **That reasoning was about the naive restore, not about the
+preference** — and unmuting on every refresh is a worse answer than either. Saved on report,
+2026-08-06.
+
+The preference is trivial; the restore is where the risk actually lives:
+
+1. the element **always starts muted**, so playback begins no matter what;
+2. it then tries to unmute and **checks whether it survived** — Chrome pauses the element in
+   some paths rather than rejecting the promise, so a resolved `play()` is not proof;
+3. if the browser refused, it goes back to muted, **keeps playing**, and waits for the first
+   `pointerdown`/`keydown` to try again — on capture, so a click aimed at the console iframe
+   or a HUD button counts too. Any gesture satisfies the browser; it does not have to be
+   aimed at us.
+
+`sndWant` is what you asked for, `sndArmed` is the browser not having allowed it yet, and
+they are shown differently because they are different states. **The glyph stays honest**:
+muted reads 🔇 whatever was asked for, and the armed state is an amber pulsing border. Drawing
+🔊 over a silent video would be the button reporting the preference instead of the sound.
+What is saved is `sndWant`, never `mirvid.muted` — otherwise an autoplay refusal would
+quietly un-choose the setting.
+
+#### Two bugs in the first pass at that, both from toggling on the wrong thing
+
+Reported as *"I have to click the sound button twice"* and *"music still isn't auto playing"*.
+
+**The toggle read `!sndWant`, which is what was ASKED for, not what you can hear.** With the
+preference restored and the browser refusing, `sndWant` is already `true` — so the first
+press on a button showing 🔇 turned the setting *off*, and the second turned it back on.
+Two presses to reach the state the button was already offering. It reads
+`live = sndWant && !mirvid.muted` now, so a silent mirror always turns on.
+
+**The gesture hook was the other half of the same press.** It listens on capture, so a press
+on the sound button reached it first, unmuted, and then the click handler toggled the
+setting off again — one press doing both halves and cancelling itself. The button is
+excluded from the hook; it runs its own retry inside its own gesture.
+
+And *"not auto playing"* was the video playing silently, not the video stopped:
+`paused: false` on every measurement. The armed state is a pulsing border on a control bar
+that only appears on hover, so the one thing that explained it was invisible. It flashes
+once on restore now — **the browser is refusing, not the mirror, and one click anywhere
+fixes it.** `window.__snd()` reports `{want, armed, hooked, muted, paused, volume, ducked,
+savedSnd}`, because this state is three flags and an element property and inferring it from
+a glyph is how both rounds of this went.
+
+Measured after the fix, on a browser that permits unmuted autoplay: **one** click turns it
+on (`want:true, armed:false, muted:false`), and a refresh with **zero** clicks comes back
+`muted:false, paused:false`.
+
+Both branches measured:
+
+| browser | click | after refresh |
+|---|---|---|
+| permits unmuted autoplay | `muted:false`, 🔊 | **`muted:false`, playing, 🔊** — no click needed |
+| blocks it (cold profile) | `muted:true`, **`paused:false`**, armed, `snd:1` saved | armed again, still playing, preference intact |
+
+The row that matters is the second one: the refusal costs the sound, never the playback and
+never the setting. Ducking verified against genuinely audible sound afterwards — `1 → 0.18 →
+1`, still unmuted.
+
+#### Picking the needle back up
+
+A refresh mid-song restarting from zero is the whole reel resetting every time the page
+reloads, which on a stream is most of the time. `reelT` is saved beside `reel`, and
+`pendingSeek` is applied on **`loadedmetadata`** — setting `currentTime` on a `<video>` that
+does not know its duration yet is discarded silently.
+
+Four bounds on it, each one a way the naive version misbehaves:
+
+- **Not below 2s** — a resume to 0.4s is a seek for nothing that costs a re-buffer.
+- **Not within 6s of the end** — resuming into the outro fires `ended`, so the video you
+  came back to is gone before you see it.
+- **Saved every 5s, not every tick.** `timeupdate` fires ~4×/s and the save is debounced;
+  writing on each one is a localStorage write every 400ms for a whole hour.
+- **Kept across the `/ravio/` fallback swap.** The two urls are the same hour, so falling
+  back mid-broadcast should change where the bytes come from and nothing else.
+
+**SHUFFLE resumes too**, by moving the saved video to the *front of the freshly dealt
+queue* rather than restoring an index. The index is meaningless — this deal is not the last
+one — but "put me back where I was" still is, and this is both at once: a new shuffle, and
+the song you were on, at the second you left it.
+
+#### The camera
+
+Video only. A microphone is not part of *"a camera view of me programming"*, and asking for
+one would put a second permission and a live input into a page that is already talking.
+**Nothing is recorded and nothing leaves the page** — the only consumer of the stream is
+the element on screen. Tracks are stopped explicitly on toggle-off and on `pagehide`,
+because a camera that keeps running after you close the tab is the thing that makes people
+tape over the lens.
+
+The preference is saved, and it is **off-biased**: `camWant` is only ever set by a click,
+so a viewer who turned it off yesterday gets it off today and one who never touched it
+never had it on. The restore is still a real `getUserMedia` call and the browser's own
+permission is still the gate — the pref only remembers whether *you* asked.
+
+Refusals are named rather than left dark: `the browser refused` (NotAllowedError) and
+`no camera on this machine` (NotFoundError) are different faults with different fixes.
+
+#### The mirrors have to EARN their air — reported, then measured
+
+Shipped, the DOM `<video>` floated over the control rows the moment you leaned in. Reported
+as *"the camera view is z-indexed higher than the tv screen"*, and that is exactly what it
+looked like — but the z-order was never wrong. `#tv` is 9 and a mirror is 7; the thing
+underneath was the **monitor**, which is painted on the dash canvas at 6 and grows from
+`352..928` at rest to `150..1770` leaned in. Canvas handled it by itself, because
+`drawMonitor()` paints after `drawMirror()` and simply covers it. The pinned video does not.
+
+So the rule is not a z-index. It is `mirrorClear(side, look, nActions, tvOn)` — **a measured
+overlap** of the housing against `monRect()` — and both sides read it: the canvas decides
+whether to paint the fitting with it, the renderer decides whether to place the video with
+it. Two copies of that rule is how a video ends up over a panel that has already taken its
+place.
+
+A threshold on `look` would have been the easy fix and the wrong one: the monitor is not
+centred at rest, so it reaches the left housing at `t≈0.12` and the right one later, and a
+constant picked by eye needs re-picking the first time `MON` or `MIRROR` moves.
+
+Two related corrections fell out of chasing it:
+
+- **`placeMirrors()` now reads `tvShowing()`, not `placeTv()`'s `want`.** The two differ by
+  `reading === null`, and `drawDash` is handed `tv: tvShowing()` — so with a page remembered
+  *and* a panel open, the canvas drew no housing while the DOM went on placing a video into
+  where one would have been, at a lift computed from the other branch.
+- The label plate is part of the fitting, so the clearance test covers the 19px above the
+  housing too. Otherwise the housing goes and its caption survives, naming something that
+  is no longer there.
+
+Verified with `elementFromPoint` rather than by eye: flying, each mirror is the topmost
+element at its own centre; leaned in, both are gone and the control rows are unobstructed;
+with a page on the screen, both are gone.
+
+#### Three UI findings
+
+- **An empty `<video>` is an opaque black rectangle**, and it sat exactly on the caption
+  the canvas had painted to say which nothing you were looking at. So a dark mirror read as
+  a rendering fault with the words explaining it underneath. Fixed with `background:
+  transparent`, **not** `hidden` — the element is also the click target that turns the
+  thing on, and hiding it would leave the canvas inviting a click nothing was listening for.
+- **`box-sizing` on a pinned bar.** The control strip is positioned to the glass's width;
+  content-box added its 12px of padding on top, so it overhung the bezel by 6px a side.
+- **A label in open sky lands on a billboard.** The name plate sits above the housing,
+  which is exactly where the signs pass. It gets its own dark ground first.
+
+
+### 10.35 The two speeds on the DRIVE dial — 2026-08-06
+
+The dial shows `speed_u * (1 + boost * BOOST_X)`, and both halves have been
+asked about by the number they print, so both are named now rather than being
+coefficients you have to do arithmetic on to understand.
+
+- **`SPEED_IDLE` (bridge.py), 5.25 → 6.7.** `speed()` was written as
+  `15.0 * (0.35 + 0.65 * tanh(backlog / 8))`, so finding out what the road does
+  when nothing is happening took arithmetic — and per §8 that is the number on
+  the dial almost all the time (the repo was idle four straight days during the
+  measurement that set the cadence). It is a floor and a ceiling, so it is
+  written as a floor and a ceiling. **The ceiling is untouched**: a busy harness
+  still tops out at 15.0 and only the quiet end of the range moved. At `S=300`
+  that is a milepost every ~45s idle instead of ~57s.
+- **`BOOST_X` (index.html), 4.5 → 9.** Full boost now reads exactly **67**
+  against the 6.7 floor instead of 36.9. It stays a *multiplier* of the
+  harness's own speed rather than a number of its own — invariant 1, the road
+  may never move for a reason the viewer cannot read off the instruments. A busy
+  harness boosts from a higher floor and the dial says so; hard-coding 67 would
+  have made the top of the range say the same thing whether anything was
+  happening or not.
+
+**The dial was unreadable from outside**, which is why `__ravio()` now publishes
+`speed`, `boost` and `baseSpeed`. It is painted on a canvas, so checking it
+meant re-deriving `speed_u * (1 + boost * 4.5)` in the test — testing the
+arithmetic against itself. Measured through the real key path: idle 6.7, Shift
+held to full boost **67.0**, released back to 6.7.
+
+A test-harness note worth keeping: the first attempt measured `boost: 0` through
+three samples and looked like a broken feature. The page was in gear **R** —
+out of D the keydown handler returns before touching `keys` and `flyShip` skips
+the input path entirely, both on purpose (§10.4, "a scene owns the keyboard").
+The instrument was right and the test was in the wrong gear.
+
+### 10.4 The gearbox — BUILT 2026-08-06
+
+A four-position gate on the console, **right of the wheel**. It selects one of
+four things this cockpit can be doing:
+
+| | | is |
+|---|---|---|
+| **P** | PARK | pulled over on the shoulder; the drive-in is showing |
+| **R** | REEL | the c u l8er films, full frame |
+| **C** | CAMERA | the room, and a mic that records into the app |
+| **D** | DRIVE | the road. Everything the cockpit did before this existed. |
+
+`P-R-C-D` is `P-R-N-D` with the neutral position given a job — not a pun for its
+own sake: N is the gear where the engine runs and the car does not move, which
+is exactly what the camera scene is. `G` walks the gate (`shift+G` backwards),
+`Esc` drops back into D, and the stick can be clicked directly. `1`–`7` are the
+tubes, `[ ]` walk the lane roster and `{ }` the districts; every other obvious
+key was already spoken for.
+
+**Why a shifter and not a tab bar.** The cockpit's whole argument is that an
+instrument should *be* the thing it represents — a rating is a vacuum tube
+because a tube is either lit or dark, the road is the page because a page is
+glued to a surface that is actually there. A mode selector in a car is a
+gearstick; it has detents, and it is always in exactly one of them. A tab bar
+was three pixels cheaper and one metaphor poorer.
+
+The gate lives at design `1452..1604 × 828..1068`, which is the one empty column
+on this dash wide enough for a control: the wheel's rim ends at 1438 and the
+DRIVE dial's begins at 1622. `shiftAt()` gives each gear a **band** of the plate
+rather than the 21px notch — a detent is something you knock the stick into, not
+a target you have to hit — and `shiftClear()` is the same measured-overlap test
+`mirrorClear()` uses, so the painter and the hit test cannot disagree about
+whether the stick is there.
+
+#### Three rules, and every awkward case follows from one of them
+
+1. **The car stops out of D.** `holdT` already models a stop — it is how a
+   reading phase holds station — so a gear feeds *that* term rather than
+   inventing a second kind of not-moving the two would have to keep in
+   agreement. P earns a pose on top of it: *pulled over* is a place, so the ship
+   crosses to `CORRIDOR_HALF * 1.28`, banks on the way and levels off. R and C
+   hold the lane, because moving for them would be motion with nothing to read
+   it off — invariant 1.
+2. **The dashboard is in front of the content.** A scene is pinned to
+   `stageRect()` and runs all the way *down to the hood*, and the dashboard
+   occludes it: the picture disappears behind the crown of the hood in the
+   middle and reaches further down at the outer corners, because that is where
+   the hood is. The stick that opened the scene stays under your hand, so
+   nothing has to grow its own way out and no scene can strand you.
+
+   **And it leaves a gap on the other three sides.** Flush to the frame, the
+   reel and the camera were screens you could not see past; the road, the stars
+   and the signs behind them are the reason this is a cockpit and not a media
+   player. Applied on report, and it is the argument the park screen had already
+   settled — so `edgeGap()` is one exported definition both read, because two
+   margins that are nearly the same is worse than either being wrong: it reads
+   as a mistake rather than as a choice. **Not on the bottom**, which runs behind
+   the hood; a margin there would lift the picture off the dash and leave a
+   stripe of sky between the two. The stage's background went opaque at the same
+   time — with real sky showing around the edges, a panel that is 92% dark over
+   a lit 3D scene reads as a smudge on the glass instead of as a screen.
+3. **One element per source.** The camera and the reel *move* onto the stage and
+   back; they are not duplicated. Two `<video>`s on one `getUserMedia` is two
+   permission prompts with one winner, and two on one reel is the song
+   restarting every time you look at it properly.
+
+`rehome()` takes `currentTime` and `paused` before re-parenting and puts them
+back after, because some browsers pause a media element on re-insertion — which
+for the camera is a black frame and for the reel is the whole reason the mirror
+bothers to remember `reelT`.
+
+#### The HUD had to move, and only a screenshot said so
+
+Shipped, the district panel, the odometer, the voice plate and the voice bar all
+landed **on top of** the tab strip and the address bar — the two controls the
+drive-in is made of. They are pinned to the windshield, and the windshield is
+exactly the rectangle `stageRect()` takes. The state was legible from
+`window.__gear()` the whole time and looked perfect; the collision was only ever
+visible as pixels.
+
+So a scene hides the chrome the same way a page does (§7.2), through the same
+`placeTv()` branch rather than a second copy of the rule. **Narration itself is
+untouched** — only the plate that displays it — because §11's rule is that
+narration exists to be *heard*.
+
+Two more readouts were lying while parked, and both are invariant 1 in its
+plainest form: the monitor card said `NOW FLYING` for a car stopped on the
+shoulder, and the bottom line offered `V · look down into the cockpit` for a key
+a scene has taken away. They now name the gear and say `G · next gear · Esc ·
+back to the road`.
+
+#### The dashboard on top — clip the CANVAS, not the scene
+
+The naive way to put the dash over the content is a z-index: drop `#stage` below
+`#dashcv` (6) and let the hood paint on top. **That kills the scene.** `#dashcv`
+is `inset:0` with `pointer-events:auto` across the whole frame — it is the
+cockpit's hit surface — so anything beneath it is unclickable, the same trap
+§7.3 already recorded for `#gl`.
+
+The first build dodged it by leaving the stage on top and cutting it to the
+hood's silhouette. That looked identical but it was not the same thing, and on
+report it is now done properly: **the stage goes to z-index 5, under the canvas,
+and `dashClip()` clips the CANVAS to the hood instead.** The canvas then only
+takes the pointer where the dashboard actually is, so the scene keeps every
+click above the curve while being genuinely painted over below it. Verified by
+clicking a track in the reel's list with the dash on top: track 5 selected,
+`reelnow` followed.
+
+The clip is applied **only out of D**. In D the canvas also draws the mirror
+housings (design y 536), the top-centre pill (40) and the morph plate, every one
+of which is above the hood and would be clipped away; `getComputedStyle` reads
+`none` in D and the path out of it.
+
+**The hood curve alone was not the dashboard's shape.** Reported as the TV
+screen not being in front of the reel and camera scenes, and that is exactly
+what it was: the monitor's bezel starts at design y 680 (drawMonitor's
+`m.y - 40`) and the tube rack's label at 702, both above the hood's 752 — so the
+top of the monitor panel, the `traaviis.com` label and the `LANE RATINGS` cap
+were sliced flat by the clip while the scene showed through where they should
+have been. The clip is three subpaths now — the hood, the monitor's box and the
+rack's box, each derived from the constants those are drawn with — which union
+under clip-path's nonzero rule. `RACK` got named in the process: `x0/base/span`
+were being recomputed inline at three sites and the clip would have been a
+fourth copy of the arithmetic.
+
+**An instrument overlapping the bottom of a windshield is correct; an instrument
+hiding a CONTROL is not.** With the dash on top the monitor reached up over the
+reel's transport bar and the track name became unreadable. Paying for that as
+extra padding on the whole stage would cost every scene height to solve one
+bar's problem, so `dashReach()` publishes how far the instruments reach past the
+crown and only the bar spends it. Measured at 1280×577: **22.0px**, putting the
+bar's bottom edge at 307.6 against a bezel top of 307.7.
+
+Two things fell out of the geometry, and the second is a bug this codebase has
+now hit three times:
+
+- **Occlusion is not layout.** The scenes laid themselves out to the hood's
+  deepest point and the dashboard then covered whatever landed in the middle —
+  the reel's transport bar and the bottom row of the track list, observed. The
+  renderer spends `hoodDepth()` (42.5 design px, ~28.7 client px at 1280) as
+  `padding-bottom` on the stage.
+- **`box-sizing`.** Under content-box that padding was *added*, so the element
+  grew by 28.7px instead of the content area shrinking by it. Measured: stage
+  bottom 387 against a hood edge of 358.3. With `border-box` the transport bar's
+  bottom lands at 329.6, which is the crown exactly. §10.3 hit the same class of
+  fault on the mirror's control strip.
+
+The top-centre pill stopped being drawn out of D at the same time: it sits at
+design y 40..132, which is inside the stage, so it was being painted underneath
+a scene and contributing nothing but a rectangle ghosting through.
+
+#### The picture hangs at an angle
+
+Flat against the windshield, the reel and the camera read as a web page in a
+box. A picture in a cockpit is **mounted**, and canted it reads as hardware in
+the cabin — the same argument the tube rack and the mirror housings are made of.
+
+It is the **right** edge that recedes: `rotateY(11deg)`, origin at the near left.
+Built the other way first, on the reading that a screen on your left should turn
+to face the middle of the car; the pane is not on your left, it is the whole
+windshield, and the near corner belongs beside the rail you are reaching for.
+Corrected on report.
+
+The `perspective` lives on the **wrapper**, not on the pane. Put it on the
+element being rotated and each one gets its own vanishing point at its own
+centre; on the parent, both scenes share one, so the reel and the camera look
+like they are mounted in the same room. `#reelbar` is a *sibling* of the pane
+rather than a child — a transport you have to read at an angle is a transport
+that is harder to hit, and those are controls, not part of the picture.
+
+**`drop-shadow`, not `box-shadow`** — reported as the shadow at the video's
+bottom-left going solid and then just *ending* rather than continuing downward,
+and the cause was that the box and the picture are not the same rectangle. The
+video is `object-fit:contain`, so measured at 1280×577 the glass box is 850×255
+while the image inside it is narrower: `.mirror`'s own `background:#05070e`
+(there for the mirror housings, where an empty video has to be a dark pane)
+filled the rest as bars, and a box-shadow hugged that whole rectangle. Its lower
+edge sat 7px above the wrapper's floor, where the stage's `overflow:hidden` cut
+it — a solid dark region terminating in a hard horizontal line against
+`#reelwrap`'s black, two nearly-identical blacks meeting at a visible seam.
+
+`drop-shadow` follows the **alpha of what is actually painted**, so with the
+letterbox made transparent on the stage it hugs the picture itself and falls off
+on every side including downward.
+
+**That was not the whole of it, and the second half was the reported one.** The
+transport bar's scrim was the bar's own `background`, and the bar is lifted by
+`--dashreach` (22px) to clear the monitor — so the gradient ramped to 90% opaque
+and then *stopped* 22px above the pane's floor, and the picture underneath
+popped back to full brightness. Measured: bar at y 266..308 inside a wrap
+running to 330. That is *"gets solid but then just ends and doesn't continue
+downward"* exactly, and no amount of work on the shadow could have touched it.
+
+The scrim is its own layer now (`#reelwrap:after`), anchored to the **pane's
+floor** rather than to a control that moves, so the darkening reaches the bottom
+of the picture whatever the dashboard is doing above it — z-index 0 against the
+bar's 1, so the scrim goes over the video and the controls go over the scrim.
+The lesson generalises past this pane: **a scrim belongs to the surface it
+darkens, not to the widget that happens to sit on it.** Filtering a playing video every frame is worth
+a number rather than a shrug, and R-versus-D is not that number — R also
+composites a video and a track list. Interleaved A/B on the same scene, filter
+on and off three times each: **p50 27.6 vs 26.5 ms, ranges overlapping** (the
+worst p95 of the six runs, 43.6 ms, was a filter-*off* run). Inside the noise on
+this machine at this size.
+
+#### C — the room, and the mic
+
+§10.3 refused a microphone on the left mirror, on the grounds that a camera view
+is not an interview. **That refusal still holds where it was made**: the camera
+stream is video-only, and the mic is a separate stream asked for separately, at
+the moment you press REC and not before. This scene is where the interview
+happens.
+
+**NOTHING IS SAVED — changed on report, and the panel is better for it.** The
+first build had a take list, a SAVE that wrote to `.ravio/takes/`, and bridge
+routes behind it. What the desk is actually for is the **level**: a microphone
+you cannot see is a microphone you cannot trust, and "did it hear me" is the
+question a saved take otherwise gets used to answer after the fact. So there is
+one recording, it lives in this page, and closing the tab is the whole of the
+delete story. The `/take`, `/takes.json` and `/take/delete` routes are gone from
+`bridge.py` — a store nothing writes to is a claim the code no longer makes.
+
+The desk is a real signal path, not a button with a bar beside it:
+
+```
+stream → source → gain ─┬→ analyser          (the meter)
+                        ├→ recDest           (what MediaRecorder gets)
+                        └→ monitor → out     (only when you ask)
+```
+
+The gain is **before the split**, so the slider moves what is recorded and what
+the meter shows *together*. A trim that only moved the needle would be a meter
+that lies about the file, which is the one thing a meter must not do. Verified:
+a −20 dBFS source at 2.0× reads a −14 peak, exactly +6 dB.
+
+- **The VU is logarithmic.** A meter mapping amplitude straight to width spends
+  almost all its travel in the top 6 dB and reads as *pinned or nothing* at every
+  level a voice actually sits at. −60..0 dBFS across the bar is the range the ear
+  works in and every desk in the world draws. Measured against a −20 dBFS sine:
+  bar **−23.0 dB** (peak/√2 = −23.01), peak mark **−20.0**, width 61.6%.
+- **Fast attack, slow release.** A bar that follows the samples exactly is
+  unreadable flicker; one that eases both ways lags the thing it reports. Rising
+  is instant, falling is 48 dB/s.
+- **Peak hold is a separate mark and it falls rather than resetting.** The bar
+  answers *am I being heard now*, the peak answers *did I clip a moment ago*, and
+  one indicator cannot do both.
+- **The track's bands were the bug.** Painted at `opacity:.22` the scale read as
+  a full **bar**, so an idle meter looked pinned to 0 dB — the one reading a level
+  meter must never give by accident. `.09`.
+- **Monitoring is off until asked for**, and says `headphones only` beside
+  itself, because feedback is the default outcome on a laptop. It is a gain node
+  rather than a reconnect, so the graph is identical either way.
+- **The device picker is filled after permission, and always.** Labels are blank
+  until the browser allows the mic, so an unlabelled list is not "no inputs", it
+  is "not allowed to say" — two different sentences. `deskOpen()` returns early
+  on refusal and the picker was left as an empty `<select>`: a control with
+  nothing in it and nothing said about why.
+- **The mic is released when you leave the scene.** A page holding an open
+  microphone while you look at something else is the audio version of the camera
+  that keeps running after you close the tab, and §10.3 already decided how that
+  goes. `applyGear()` calls `stopDesk()` on every shift, not only on the C
+  branch — the state to undo is "the desk is open", not "the gear used to be C".
+- Playback still **ducks the reel** (1 → 0.18 → 1) rather than muting it.
+
+**MEASURED LIMITS, both headless-only.** `MediaRecorder` produces no bytes in a
+headless Chrome — `onstop` never fires at all — so the *capture* step cannot be
+exercised there; it is the same call the reading pane's MIC has been making
+since §11.5. And `await ac.resume()` never settles without an audio device, which
+hung an evaluate outright: send a real gesture first and construct the context
+without awaiting the resume. `window.__feed(stream)` builds the graph around a
+synthetic source so the ballistics and the dB mapping can be driven and read
+back, which is how every number above was obtained.
+
+#### R — the reel, full frame
+
+Every control here drives the **same machinery** the mirror does — `setChannel`,
+`reelShow`, `setSnd`, one `queue` and one `reel`. A second player with its own
+idea of which track is on is two now-playing states to keep in agreement, and
+the first disagreement is the mirror and the scene playing different songs
+through the same speakers. `paintSnd()` now paints **both** sound buttons for
+the same reason.
+
+The four channels, the greyed-but-listed dead one, and the "toggle on what you
+can *hear*, not on what was asked for" rule are all §10.3's, unchanged.
+
+A CSS finding worth generalising: `#reelnow` had `overflow:hidden` and
+`text-overflow:ellipsis` and rendered as **`TRAVELMONST`** anyway. A flex item
+defaults to `min-width:auto`, which refuses to shrink below its own content — so
+the ellipsis machinery sat there doing nothing while the text was cut mid-word.
+`min-width:0` on both, and the url yields first because it is the footnote.
+
+#### P — the drive-in, and the decision to open the proxy
+
+§9 recorded that *"play any website on the drive-in screen is NOT deliverable"*:
+`HTMLTexture` excludes cross-origin iframes, `CSS3DRenderer` cannot be occluded
+by the road, and the html2canvas family cannot render iframes at all. **That
+finding was about texturing a page onto 3D geometry, and it still stands.** This
+screen is DOM pinned to a rectangle — the arrangement `#tv` has used since §7.2
+— so the constraint does not reach it.
+
+What *did* have to change is the bridge. `/ext/<host>` was allowlisted with the
+sentence "this is a screen for two named sites, not an open proxy", and a
+browser that can only reach two addresses is not one. `EXT_OPEN = True` lifts it
+for GET, deliberately, with the trade written at the top of `bridge.py`:
+
+- **What it costs** — the bridge will fetch any https page a local pointer asks
+  for and hand it back same-origin. It binds `127.0.0.1`, so the reachable set is
+  "software already running as this user", and a tab on another origin still
+  cannot use it: nothing sends CORS headers and Private Network Access blocks
+  the preflight.
+- **What it does not do** — no credentials forwarded, no cookies kept between
+  requests, and **POST is not proxied**. It is a *reader*. Log in to something
+  and it will still look logged out, which is the honest behaviour rather than a
+  bug. That sentence is on the new-tab screen, not left to be discovered.
+- **What will break** — rewriting is textual. Anything that builds its own
+  addresses in script, registers a service worker or streams over a websocket
+  leaves the proxy or fails, and says so instead of showing a blank frame.
+
+Set `EXT_OPEN = False` and the two pinned screens work exactly as before.
+
+**P IS NOT A SCENE ON THE STAGE — it is the dashboard's own TV, grown.** Rebuilt
+on report, and it is the version the geometry was always asking for: the drive-in
+was a panel on the windshield next to a monitor that already exists for showing
+pages, which is two screens for one job.
+
+**It GROWS out of the bezel** — the same gesture the `traaviis.com` label makes
+when it opens the controls, eased at the same `dt*4` the lean uses, rather than
+appearing at its final size. `parkRect(W, H, t, from)` is a smoothstepped lerp
+from the monitor to the target, so the screen swells out of its own housing
+instead of a new surface arriving over the top of it. Sampled inside one frame
+loop (separate evals cannot see the first two frames, and a screenshot at 350 ms
+already catches it three-quarters open): **389×218 → 844×386 at 145 ms → 1115×485
+at 307 ms → settled 1228×527 by ~976 ms.**
+
+Reported as *"it doesn't even match the size of the tv screen when it's expanding
+and contracting"*, and there were three causes:
+
+- **`from` is the LIVE monitor glass, not a copy of `MON`.** Hard-coding the
+  resting constants is only right at `look = 0`. Shifting into P from a leaned-in
+  cockpit eases the lean *down* while this eases *up*, so the monitor was being
+  drawn lifted and swollen (`monRect` grows with the lean) while the box started
+  from the resting rect — the grow began somewhere the screen was not. It now
+  reads the same `tvRect()` that `#tv` is pinned with, so the two cannot
+  disagree.
+- **The rail's 150px floor is scaled by the travel.** Held constant it applied at
+  `t = 0` too, where the whole box is only ~384px wide — so the grow began as a
+  234px screen with a 150px rail bolted to it, a shape the monitor never has, and
+  then re-proportioned itself on the way out.
+- **The box fades through the monitor's own position.** No lerp makes a bordered,
+  rounded `div` line up pixel-for-pixel with a bezel painted on a canvas, and the
+  mismatch is at its most visible precisely where the two shapes are closest. So
+  over the first half of the travel it dissolves in; at rest it is not drawn at
+  all and the monitor you are looking at is the monitor. It is a pure function of
+  the eased `t`, so leaving folds back into the bezel the same way — measured
+  934px @1.00 → 575 @0.57 → 478 @0.21 → 363 @0.00.
+
+The fade window was **0.32 of the travel first and that was too fast**: measured
+every frame, it completed by 72 ms — three frames at the ~30fps this page runs
+while a scene is opening — which reads as a pop rather than a dissolve. At 0.5 it
+gets five or six (`0 → 0.14 → 0.46 → 0.82 → 1` over 133 ms), and the box is still
+inside the monitor's footprint for most of them, which is the stretch the fade
+exists to cover. The content has its own later ramp (`--parkshow`, over the last
+third) because the two hide different things: this one hides a shape that cannot
+line up, that one hides a tab rail reflowing through six widths.
+
+**And it stops short of every edge.** Flush to the frame it was a screen you
+could not see past, and the road, the stars and the signs behind it are the
+reason this is a cockpit and not a browser. Measured at 1280×577: 26px of gap on
+the left, top and right, bottom at the bezel line (553), with an amber rim and a
+drop shadow so the gap reads as a screen standing in front of the world rather
+than as a page that failed to fill the window.
+
+**The gap is measured off the VIEWPORT, not the design canvas**, and the first
+version got that wrong in a way only a short window shows. The dash is anchored
+to the *bottom* of the frame, so at 1280×577 design y=0 is already 143px above
+the top of the screen — a 52-design-px top margin computed there put the
+screen's top edge at client y **−108**. A margin has to be a margin against the
+thing it is a margin from.
+
+The screen half ends three quarters of the way across the frame; the last
+quarter is the browser's controls. The split is expressed against the box
+actually being drawn rather than held as a constant fraction, or it would slide
+across the picture while the box was still growing. The rail is likewise a
+fraction with a 150px floor — a constant would be a third of a small window and
+a sliver of a large one, and a rail narrower than its own buttons is not a rail.
+
+**The screen is in front of the dashboard and the rail is behind it** — two
+layers, not one box, and the split is the whole point. `#park` (the screen) is at
+z-index 10 because a page you are reading is not scenery behind an instrument
+panel. But the rail occupies the right quarter, which is exactly where the
+shifter is bolted, so in front of the dash it buried the one control that gets
+you out of P. `#pchrome` is its own fixed layer at **z-index 4**, under the
+canvas: the tab list runs down to where the hood begins and the dashboard takes
+over from there, with the stick still under your hand. Verified with
+`elementFromPoint(1010, 480)` → `dashcv`, and a click there shifts P → R.
+
+Three things that split forced:
+
+- **The canvas is clipped in P too.** It was exempt while the whole scene was in
+  front of it; left unclipped with the rail underneath, `#dashcv` is `inset:0`
+  and takes every pointer event over the rail's full height — the tab list would
+  be visible and dead.
+- **The rail's content ends where the hood begins at the RAIL's x.** The edge is
+  a quadratic, so the dashboard rises about 20px higher under the rail's left
+  edge (337) than under its right (356); `hoodYAt()` is asked at the left, which
+  is the earliest the hood can arrive across the span and the only value that
+  hides nothing. The box keeps its full height — only the content stops short,
+  because being behind the dashboard below that line is the point.
+- **Two elements mean two things to hide.** The early return in `placePark()`
+  went on hiding only the screen, so dropping back into D left a browser rail
+  sitting on the windshield with nothing behind it. The branch that forgets one
+  is always the one that runs least often.
+
+The rail still carries its own `D · DRIVE` button beside `Esc`, because the
+screen half covers the road and a way back should not depend on finding the
+stick.
+
+The curtains and the theatre floor went with the move. They framed a small panel
+sitting on a windshield; this is the dashboard's own glass at three quarters of
+the frame, and the bezel around it is the dashboard.
+
+Two details the vertical rail forced: `#tabnew` keeps its place *inside*
+`#tabbar` (paintTabs inserts each tab before it) and is pulled to the top with
+`order:-1`, so the list still grows against the button; and `.tab .t` needed the
+same `min-width:0` the reel's title did, or a long page title pushes the close
+button out of the rail instead of ellipsing.
+
+#### Back and forward — FIXED 2026-08-06
+
+Reported as the buttons not working, and they were doing exactly what they had
+been told: **the tab's history only ever recorded addresses TYPED into the bar.**
+Clicking a link inside a page moved the frame and left `hist` untouched.
+Measured — the frame sitting on `/wiki/Wikipedia:Community_portal` while the tab
+still said `/wiki/Drive-in_theater`, `hist` 3 and cursor 2. Back then either
+jumped past everything you had actually browsed, or was disabled outright on a
+tab you had never typed into twice.
+
+A link click *is* a navigation and belongs in the history. `tabLand()` reads the
+frame's own location (same-origin, because everything on this screen is proxied)
+and records anything the page did for itself. Three things it needs to get
+right, each one a way the naive version misbehaves:
+
+- **`pending` tells our navigations from the page's.** Without it every `tabGo`
+  and every `tabStep` would land there and push its own destination a second
+  time — two presses of back per page.
+- **It adopts the LANDING address, not the dialled one.** A redirect makes those
+  differ, and recording where the frame was *sent* puts an entry in the history
+  that going back to would only redirect forward again.
+- **`location.replace`, not `src =`.** Assigning `src` a value it already holds
+  is a no-op in some browsers, which is a back button that does nothing on
+  exactly the round trip you are most likely to make; it also stops each step
+  stacking an entry on the *top* window's history, where it does not belong.
+
+**Only a load event may resolve a pending navigation**, and that was a real race
+rather than a precaution. The 1.2s backstop (which exists because `load` does
+not fire for a hash-only move, and on a one-page anchor-navigated site the hash
+is the only part of the address that ever changes) can run in the window between
+pointing the frame somewhere and that page arriving — at which moment the frame
+still reads the *old* address. It matched the pending entry by cursor, adopted
+the page being navigated away from as that entry's address, and the real load
+then arrived to find a mismatch and pushed. Measured: two presses of back moved
+one page and shrank the history from 8 entries to 7. A `pendingAt` stamp is the
+other half — a load event that never arrives would otherwise wedge the history
+for the life of the tab, so the backstop clears a stale pending after 8s.
+
+Verified end to end, bookkeeping *and* frame: typed → link click → back →
+forward → reload lands on `Drive-in_theater → Community_portal → Drive-in_theater
+→ Community_portal → Community_portal`, with `hist` 2 → 4 → cursor 1 (forward
+enabled) → and a new address after two backs truncating 4 entries to 3.
+
+Real tabs, not a page picker: **every tab keeps its own live iframe** behind the
+active one, its own truncated-at-the-cursor history, and its own title read off
+the page when the page is same-origin enough to ask. Addresses go through the
+existing `proxyForUrl()`, and `tabLocation()` reuses `tvCurrentUrl()`'s
+`TV_OFF_ORIGIN` sentinel — a frame that has left the proxy is a *different*
+answer from "we do not know yet", and falling back to the dialled address would
+name the wrong page with complete confidence.
+
+Four rewriter findings, each one measured rather than anticipated:
+
+- **`xmlns="http://www.w3.org/2000/svg"` is an identifier, not an address.**
+  Rewriting it renames the SVG namespace and every `<svg>` on the page stops
+  rendering — which looks like "images are broken on this site", a long way from
+  the line that caused it. `NOREWRITE` holds the schema hosts.
+- **The host must be dotted.** Without that clause the protocol-relative `//`
+  branch matches the start of a line comment in any script: `// note` is not an
+  address and `/ext/note/` is a page that never existed.
+- **Rewrite against where it LANDED, not where it was asked for.** `urlopen`
+  follows redirects silently, so a page fetched from `example.com` that lands on
+  `www.example.com` would have its own root-absolute paths rewritten under the
+  host that redirected, and every asset would 404 one hop later.
+- **Drop `<base>` and drop `integrity`.** A `<base href>` re-resolves every
+  relative url against the original site, walking the document out of the proxy
+  in one attribute; subresource integrity is a hash of bytes we have just
+  changed, and left in place the browser refuses the asset silently — a rewritten
+  stylesheet becomes an unstyled page for no visible reason.
+
+`ravio-screen/1.0` is honest and gets 403'd by a good share of the web. The UA is
+a browser string now: both are true statements about a program fetching a page
+for a person to look at, and the one that fails does not make the request more
+honest, only less useful.
+
+One more, caught in a screenshot: **`rgba(...,.94)` over the stage's own
+`.75–.92` leaves about 1.5% of the road showing through**, which on a dark panel
+over a lit 3D scene reads as ghost geometry drifting behind the text. The stage
+is translucent because a windshield is; a panel you read words off is not a
+windshield.
+
+Verified live at 1280×577 against the running bridge: all four gears, the ship
+at the shoulder in P, camera and reel re-homing without duplication, Wikipedia
+rendering complete through the proxy in one tab while `example.com` stays alive
+in another, `Esc`/`G` walking the gate, and zero console errors.
 
 ---
 
@@ -1107,6 +2619,62 @@ that is a spoken sentence one mishearing away from starting a worker. `/api/brie
 route amp itself describes as the one where *"nothing here reaches the board, no lane
 hears it, and no work starts. The briefer reads and talks, and that is the whole of what
 this can do."* That is the correct correspondent for a voice interface.
+
+### 11.7 The voice plate — BUILT 2026-08-05
+
+**The caption was never on screen, and had never been.** `showCaption()` wrote the
+narrator's line into `#saytxt`, which shipped `style="display:none"` inline in the very
+first commit and was never turned back on. So the top-centre plate rendered as an empty
+bordered rectangle at the top of every frame for the whole life of the project, while the
+voice said something else entirely. `#saylog` had the same defect.
+
+This is worth stating as a class rather than a typo. §11 is built on *showing* what the
+voice is doing — show the filter firing, show the queue, never let silent suppression be
+indistinguishable from a broken pipeline. A hidden caption is that same failure one layer
+down: a muted page could not tell you what it was not saying, and the mic read-back
+(§11.5), which exists precisely so a human sees what the transcription became, was spoken
+into a blank box.
+
+The plate now carries the line, its source and time, a one-line ellipsized trail, and
+three controls — because there are exactly three things you want to do about a sentence
+you just heard:
+
+- **REPEAT** (`R`) — say the last line again. When the voice is muted it says so in text
+  rather than doing nothing, for the §11 reason: a control that is silently inert is
+  indistinguishable from a broken one.
+- **HISTORY** (`H`) — every line said this session, newest first, each row clickable to
+  hear that one again. Repeat is just the top row of the same list.
+- **REPLY** (`T`) — answer, without stopping. Same correspondent as the reading panel's
+  field, which is to say the **briefer and only the briefer** (§11.6). The reply is the
+  same act whether you pulled over to type it or said it in flight, and reaching it more
+  easily must not quietly make it a larger one. The briefer's answer comes back as a
+  caption on the plate, not just as audio.
+
+**The ledger is client-side, and that is deliberate.** The bridge's `spoken` deque only
+knows about *narration* — a status line, a mic read-back and the briefer's answer are all
+spoken by the page and never enter the narrator's queue, so a panel built from
+`/narration.json` alone would be missing three of the five things you actually heard. The
+server's deque seeds it at startup so a reload does not begin deaf.
+
+**`GET /narration.json?peek=1`** was added for that seed. The plain route *pops* a line,
+which is why only the elected narrator was ever allowed to call it (§11.5) — any other
+page polling it ate lines the speaking page would then never say. Every page wants the
+ledger, and **reading a history must not consume the future.** `?limit=N` (≤200) is how
+far back it goes; the default 12 was sized for the two-line trail, not for a panel you
+have opened to scroll.
+
+#### Two defects found while building it
+
+- **`display:flex` beats `[hidden]`.** The reply composer shipped open on every page load
+  because an author `display` rule outranks the UA's `[hidden]{display:none}`. Any element
+  given a `display` must be told `[hidden]{display:none}` explicitly.
+- **The plate ate a third of the frame.** The trail carried two full sentences and wrapped
+  to three lines — 36 px of a 200 px plate, the tallest thing on it. What came before is
+  what HISTORY is for; the trail is the glance, so it is clamped to one line.
+
+Both fields stop their own keys (`e.stopPropagation()`), or typing a reply flies the ship
+and `1`-`7` swap the tube on the monitor behind you — the same trap the reading panel
+already documents.
 
 ---
 

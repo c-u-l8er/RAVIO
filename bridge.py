@@ -57,13 +57,67 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_AMP_HOME = HERE.parent / ".amp"
 WORLD_DIR = HERE / "world"
 
-# Pages the TV may show through the same-origin proxy. Not a general egress.
+# The PINNED screens -- the two sites the dashboard offers by name. They are no
+# longer an allowlist (see EXT_OPEN); what they still are is the set of hosts
+# whose fully-qualified self-links get rewritten back into the proxy even when a
+# page names itself absolutely, which is what keeps the console same-origin.
 EXT_HOSTS = ("code.traaviis.com", "traaviis.com")
+
+# THE DRIVE-IN OPENS THE PROXY, and this is a decision rather than a slip.
+#
+# `/ext/<host>` was allowlisted with the sentence "this is a screen for two
+# named sites, not an open proxy". The drive-in (spec §10.4) is a browser with
+# tabs, and a browser that can only reach two addresses is not one -- so the
+# allowlist is lifted for GET, deliberately, with the trade named here:
+#
+#   WHAT IT COSTS   the bridge will now fetch any https page a local pointer
+#                   asks for and hand it back same-origin. It binds 127.0.0.1
+#                   (see serve()), so the reachable set is "software already
+#                   running as this user" -- and a browser tab on another origin
+#                   still cannot use it, because nothing here sends CORS
+#                   headers and Private Network Access blocks the preflight.
+#   WHAT IT DOES NOT DO   no credentials are forwarded, no cookies are kept
+#                   between requests, and POST is NOT proxied -- so a page on
+#                   the screen cannot submit a form through the bridge. It is a
+#                   READER. Log in to something and it will still look logged
+#                   out, which is the honest behaviour rather than a bug.
+#   WHAT WILL BREAK   URL rewriting is textual. Anything that builds its own
+#                   addresses in script, registers a service worker, or streams
+#                   over a websocket leaves the proxy or fails, and the tab says
+#                   so instead of showing a blank frame.
+#
+# Set to False and the two pinned screens still work exactly as before.
+EXT_OPEN = True
+
+# What a proxied fetch calls itself. `ravio-screen/1.0` is honest and gets 403'd
+# by a good share of the web; a browser string gets the page. Both are true
+# statements about a program fetching a page for a person to look at, and the
+# one that fails does not make the request more honest, only less useful.
+EXT_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
+          "Gecko) Chrome/126.0 Safari/537.36 ravio-screen/1.0")
+
+# The right mirror's reel. Deliberately NOT added to EXT_HOSTS: the proxy exists
+# so the TV's frame keeps the bridge's origin (the console fetches same-origin
+# and the address bar has to be able to read the location). A mirror does
+# neither -- it plays an mp4 in a <video>, which is a plain media load and wants
+# no proxy at all. Fewer things routed through the bridge, not more.
+CULATER_SITE = "https://c-u-l8er.link"
+CULATER_TTL = 12 * 3600
 
 # --- cadence (seconds) ---------------------------------------------------
 # Deliberately slower than amp's own 3s console poll for /api/state: the
 # renderer interpolates, and a stale rating is never wrong the way a stale
 # milepost would be.
+# --- road speed (units/sec) ----------------------------------------------
+# The floor is what the DRIVE dial reads when the backlog is zero, which is most
+# of the time, so it is the speed the road actually runs at rather than a
+# starting point it leaves. Raised 5.25 -> 6.7 on request; the ceiling is
+# untouched, so a busy harness still tops out where it did and only the quiet
+# end of the range moved. At S=300 that is a milepost every 45s idle instead of
+# every 57s -- the signs pass about a quarter faster with nothing happening.
+SPEED_IDLE = 6.7
+SPEED_MAX = 15.0
+
 CHANGES_TICK = 2.0
 STATE_TICK = 3.0
 QUIET_TICK = 4.0
@@ -500,8 +554,18 @@ class World:
 
     # --- §8: speed is the backlog readout, not a constant ---------------
     def speed(self):
+        """Units per second: the BACKLOG, as motion.
+
+        A floor and a ceiling with tanh between them. Written as
+        `15.0 * (0.35 + 0.65 * tanh(...))` it took arithmetic to find out what
+        the road does when nothing is happening -- and that is the number on the
+        dial almost all the time (spec section 8: the repo was idle four straight
+        days during the measurement that set the cadence). Named, it reads off
+        the constants.
+        """
         import math
-        return 15.0 * (0.35 + 0.65 * math.tanh(self.backlog / 8.0))
+        k = SPEED_IDLE / SPEED_MAX
+        return SPEED_MAX * (k + (1 - k) * math.tanh(self.backlog / 8.0))
 
     def evidence(self, lane=None):
         lane = lane or self.current_lane
@@ -541,6 +605,24 @@ class World:
             self.console = True
             self.workspace = workspace
             self.state_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            # REPLACED, not merged. `self.lanes` used to be written into and
+            # never pruned, so every lane the console had EVER shown stayed in
+            # it wearing whichever workspace was current the last time it was
+            # seen. Switching district therefore left the previous one's lanes
+            # in the roster labelled as members of the new one -- measured:
+            # amp's `core` has 8 lanes and the cockpit offered 12, including
+            # TRAAVIIS, which lives in `ws/substrate/config.json`.
+            #
+            # That is not cosmetic. Selecting it asked amp for a lane it does
+            # not have, amp answered `unknown lane 'TRAAVIIS'`, and the dash
+            # printed "the console is not reachable" over a console that was
+            # answering perfectly. The picker's own rule already says it: never
+            # offer a lane the console cannot act on.
+            #
+            # The rest of the portfolio is still there -- roster() unions this
+            # with every config.json on disk, which is where the other 23 lanes
+            # and their real districts come from.
+            self.lanes = {}
             running_lane = None
             for row in lanes:
                 if not isinstance(row, dict):
@@ -644,6 +726,12 @@ class World:
             "version": VERSION,
             "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "console": console,
+            # WHERE the console is, not just whether it answered. The cockpit's
+            # address bar shows what is actually loaded in the frame, and
+            # `/console` is a proxy path -- our own plumbing, not an address.
+            # The port is discovered by scanning 8787-8796 (server.py bumps to
+            # the next free one), so this is the only place that knows it.
+            "console_base": self.amp.base if console else None,
             "cursor": head,
             "car": {
                 "drive": head * S_UNITS,
@@ -843,6 +931,160 @@ class Bridge:
         self.last_actions = [a for a in out if a.get("post")]
         return out
 
+    # --- the right mirror's reel --------------------------------------------
+    def culater(self, force=False):
+        """The c u l8er playlist, read off the site's OWN published list.
+
+        NOT derived from the filename pattern. Track 1 is `01.film.mp4` and
+        track 2 is `02.film.mp4`, which makes "position N is NN.film.mp4" look
+        like a rule -- but it is a guess checked against two of twenty-eight,
+        and a guess that silently plays the wrong video or 404s a mirror is
+        worse than a mirror that says it could not find the reel.
+
+        Both halves come from the site instead:
+
+          the homepage publishes a schema.org ItemList of every watch page
+          each watch page names its own <video src> and poster
+
+        Twenty-nine requests, once. Cached to disk with a TTL because it is a
+        catalogue, not a feed -- and because the alternative is doing it on
+        every page load of a thing that is decoration.
+        """
+        cache = self.journal.path.parent / "culater.json"
+        if not force and cache.is_file():
+            try:
+                held = json.loads(cache.read_text())
+                ttl = held.get("ttl") or CULATER_TTL
+                if time.time() - held.get("at", 0) < ttl and held.get("videos"):
+                    return held
+            except Exception:
+                pass          # a corrupt cache is a reason to refetch, not to fail
+
+        def get(url, tries=2):
+            """One retry, because the first pass lost one page in twenty-eight.
+
+            Measured, not anticipated: `telefoldal/on-and-on` dropped out of a
+            run and fetched perfectly on the next attempt -- so the catalogue
+            was 27 long, reported ok, and nothing said a video was missing.
+            """
+            last = None
+            for _ in range(tries):
+                try:
+                    req = urllib.request.Request(
+                        url, headers={"User-Agent": "ravio-mirror/1.0"})
+                    with urllib.request.urlopen(req, timeout=15) as fh:
+                        return fh.read().decode("utf-8", "replace")
+                except Exception as exc:
+                    last = exc
+            raise last
+
+        try:
+            home = get(CULATER_SITE + "/")
+        except Exception as exc:
+            return {"ok": False, "why": "c-u-l8er.link unreachable: %r" % exc,
+                    "videos": [], "at": 0}
+
+        watch = []
+        for blob in re.findall(
+                r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',
+                home, re.S):
+            try:
+                doc = json.loads(blob)
+            except Exception:
+                continue
+            if doc.get("@type") != "ItemList":
+                continue
+            for item in doc.get("itemListElement") or []:
+                u = item.get("url")
+                if u and u not in watch:
+                    watch.append(u)
+        if not watch:
+            return {"ok": False, "videos": [], "at": 0,
+                    "why": "the homepage published no ItemList of watch pages"}
+
+        out, missed = [], []
+        for u in watch[:40]:
+            # A page that will not yield a video is NOT a dead reel -- but it is
+            # not nothing either. Every skip is named, so a catalogue that came
+            # back short says so instead of quietly being the whole thing.
+            try:
+                page = get(u)
+            except Exception as exc:
+                missed.append({"watch": u, "why": repr(exc)})
+                continue
+            tag = re.search(r"<video\b[^>]*>", page)
+            if not tag:
+                missed.append({"watch": u, "why": "no <video> on the page"})
+                continue
+            src = re.search(r'\ssrc="([^"]+)"', tag.group(0))
+            if not src:
+                missed.append({"watch": u, "why": "<video> names no src"})
+                continue
+            poster = re.search(r'\sposter="([^"]+)"', tag.group(0))
+            title = re.search(r'<h1[^>]*>(.*?)</h1>', page, re.S)
+            parts = [p for p in urllib.parse.urlparse(u).path.split("/") if p]
+            out.append({
+                "watch": u,
+                "album": parts[1] if len(parts) > 2 else "",
+                "title": re.sub(r"<[^>]+>", "", title.group(1)).strip()
+                         if title else (parts[-1] if parts else u),
+                # Relative in the page (`../../../assets/...`), so it is
+                # resolved against the page it was found on rather than
+                # against a prefix assumed here.
+                "src": urllib.parse.urljoin(u, src.group(1)),
+                "poster": urllib.parse.urljoin(u, poster.group(1)) if poster else None,
+            })
+
+        # W.W.W. RAVIO -- "Wicked Wide Window Radio Waves", the hour-long
+        # broadcast at /ravio/. Its own channel, NOT a row in `videos`: it is
+        # not an album track, and shuffling songs should not deal an hour.
+        #
+        # Discovered separately because it names its source differently -- the
+        # <video> tag carries no src at all and the page sets it from script.
+        # So this reads the URLs the page itself holds rather than the tag,
+        # and it takes BOTH of them: the page falls back from the CDN copy to
+        # a local one on error, and a mirror that only knew the first would go
+        # dark exactly where the site would have kept playing.
+        ravio, ravio_why = None, None
+        try:
+            page = get(CULATER_SITE + "/ravio/")
+            prim = re.search(
+                r'https://videos\.c-u-l8er\.link/ravio/[^"\']+\.mp4[^"\']*', page)
+            fall = re.search(r'["\'](/assets/ravio/[^"\']+\.mp4[^"\']*)', page)
+            post = re.search(r'poster="([^"]+)"', page)
+            head = re.search(r"<h1[^>]*>(.*?)</h1>", page, re.S)
+            if prim or fall:
+                base = CULATER_SITE + "/ravio/"
+                ravio = {
+                    "watch": base, "album": "ravio",
+                    "title": (re.sub(r"<[^>]+>", "", head.group(1)).strip()
+                              if head else "W.W.W. RAVIO"),
+                    "src": prim.group(0) if prim
+                           else urllib.parse.urljoin(base, fall.group(1)),
+                    "fallback": urllib.parse.urljoin(base, fall.group(1))
+                                if (fall and prim) else None,
+                    "poster": urllib.parse.urljoin(base, post.group(1))
+                              if post else None,
+                }
+            else:
+                ravio_why = "/ravio/ names no mp4"
+        except Exception as exc:
+            ravio_why = "/ravio/ unreachable: %r" % exc
+
+        held = {"ok": bool(out), "videos": out, "at": time.time(),
+                "ravio": ravio, "ravio_why": ravio_why,
+                "listed": len(watch), "missed": missed,
+                # A SHORT TTL ON A SHORT CATALOGUE. Caching 27 of 28 for twelve
+                # hours makes a transient network blip into a video that is gone
+                # for the rest of the day. Complete keeps the full TTL.
+                "ttl": CULATER_TTL if not missed else 600,
+                "why": None if out else "no watch page named a <video src>"}
+        try:
+            cache.write_text(json.dumps(held))
+        except Exception:
+            pass              # an unwritable cache costs a refetch, nothing else
+        return held
+
     def inspect(self, kind, name, lane):
         out = {"kind": kind, "name": name, "lane": lane,
                "facts": [], "records": [], "actions": [], "note": None}
@@ -907,8 +1149,59 @@ class Bridge:
         out["note"] = "no such view"
         return out
 
+    def _rulings(self, lane):
+        """The rulings behind `evidence`, for THIS lane, titled by themselves.
+
+        Three faults in one list, all measured against the live console:
+
+          NOT THIS LANE   `/api/rulings?lane=` takes the parameter and ignores
+                          it (server.py:3310 calls `rulings_payload()` with no
+                          argument). Asking for KILN returned nine rulings
+                          belonging to wrlm, wrl, pulse, trvm, traaviis and
+                          docs -- and the tube presented them as KILN's
+                          evidence. Filtered here, since the console will not.
+          A FILE NAME     a row is `{name, lane, size, mtime}`, so the generic
+                          `_first_text` titled each record `wrlm-cc5f2d669f2.md`.
+                          The ruling's own first line says what it is.
+          NOTHING TO OPEN a record with no `rating` was inert, so the list was
+                          a wall of names you could not read. Each one now
+                          carries `open`, and the panel drills into the text.
+
+        The text is fetched per row, which is only affordable because the lane
+        filter runs FIRST -- it is a handful of localhost reads, not ninety.
+        """
+        rows = (self._amp("/api/rulings?lane=%s" % urllib.parse.quote(lane))
+                or {}).get("rulings") or []
+        want = (lane or "").lower()
+        mine = [r for r in rows if isinstance(r, dict)
+                and str(r.get("lane") or "").lower() == want]
+        out = []
+        for r in mine[:14]:
+            fname = r.get("name") or ""
+            title, model, opened = None, None, None
+            body = self._amp("/api/ruling?name=%s" % urllib.parse.quote(fname)) or {}
+            for ln in str(body.get("text") or "").splitlines()[:12]:
+                ln = ln.strip()
+                if ln.startswith("# ") and not title:
+                    title = ln[2:].strip()
+                elif ln.startswith("- model:"):
+                    model = ln.split(":", 1)[1].strip()
+                elif ln.startswith("- opened:"):
+                    opened = ln.split(":", 1)[1].strip()[:10]
+            out.append({
+                # Fall back to the file name only when the ruling said nothing
+                # about itself -- a name is a poor title but it is not a lie.
+                "title": title or fname,
+                "sub": " · ".join([x for x in (opened, model) if x]) or None,
+                "meta": fname,
+                "open": {"kind": "ruling", "name": fname},
+            })
+        return out
+
     def _records(self, name, route, key, lane):
         """The rows behind one rating. Empty is a result, not a failure."""
+        if name == "evidence":
+            return self._rulings(lane)
         if name == "goals":
             st = self._amp("/api/state") or {}
             rows = [g for g in (st.get("goals") or []) if g.get("lane") == lane]
@@ -1071,6 +1364,99 @@ class Bridge:
 # http
 # =========================================================================
 
+# --- rewriting a fetched page so it stays inside the proxy -------------------
+# Textual, and it says so. A real browsing engine resolves URLs at parse time
+# with full knowledge of <base>, the document's own address and every scheme
+# rule; this reads bytes and substitutes. That is enough for a page you look at
+# and not enough for an application you use, which is exactly the line §10.4
+# draws around the drive-in.
+
+# Hosts that appear in markup as IDENTIFIERS rather than as addresses. Rewriting
+# `xmlns="http://www.w3.org/2000/svg"` into a proxy path does not fetch anything
+# -- it renames the SVG namespace, and every <svg> on the page stops rendering.
+# The bug looks like "images are broken on this site", which is a long way from
+# the line that caused it.
+NOREWRITE = frozenset((
+    "www.w3.org", "w3.org", "schema.org", "www.schema.org", "purl.org",
+    "ns.adobe.com", "creativecommons.org", "gmpg.org", "ogp.me",
+    "www.opengis.net", "xml.apache.org",
+))
+
+# The host must be DOTTED (or an explicit localhost). Without that clause the
+# `//` branch matches the start of a line comment in any script that got
+# rewritten -- `// note` is not an address, and `/ext/note/` is a page that
+# never existed. A real host in a url has a dot in it.
+_ABS = re.compile(
+    rb'(?<![A-Za-z0-9])(https?:)?//'
+    rb'((?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}|localhost)((?::\d+)?)'
+    rb'(/[^\s"\'<>)\\]*)?')
+_BASE = re.compile(rb"<base\b[^>]*>", re.I)
+_INTEGRITY = re.compile(rb'\sintegrity=(["\'])[^"\']*\1', re.I)
+
+
+def ext_rewrite(body, host, is_html):
+    """Point every address in `body` back through /ext/.
+
+    Three passes, in this order, because the later ones would otherwise chew on
+    what the earlier ones produced:
+
+      1. absolute and protocol-relative urls -> /ext/<their host>/...
+      2. root-absolute paths -> /ext/<this host>/...
+      3. html-only surgery: drop <base> and drop subresource integrity
+
+    Step 2 has to come after step 1 or `/ext/other/...` written by step 1 would
+    be re-prefixed with this host and land nowhere.
+    """
+    def abs_sub(m):
+        if m.group(2).decode("latin-1") in NOREWRITE:
+            return m.group(0)
+        return b"/ext/" + m.group(2) + m.group(3) + (m.group(4) or b"/")
+
+    body = _ABS.sub(abs_sub, body)
+
+    pre = ("/ext/%s/" % host).encode()
+    for attr in (b'href="/', b'src="/', b"href='/", b"src='/",
+                 b'action="/', b"action='/", b'poster="/', b"poster='/"):
+        # Never touch a path that is already ours. `src="/ext/...` is what the
+        # pass above just wrote, and prefixing it again would bury the real host
+        # one level deeper on every hop.
+        body = re.sub(re.escape(attr) + rb"(?!ext/)",
+                      lambda m, a=attr: a[:-1] + pre, body)
+    body = re.sub(rb"url\(/(?!ext/)", lambda m: b"url(" + pre, body)
+
+    if is_html:
+        # A <base href> would re-resolve every relative url on the page against
+        # the ORIGINAL site, which walks the whole document straight out of the
+        # proxy in one attribute. Removing it is correct rather than merely
+        # convenient: without it, relatives resolve against /ext/<host>/<path>/,
+        # which is where they actually live.
+        body = _BASE.sub(b"", body)
+        # Subresource integrity is a hash of bytes we have just changed. Left in
+        # place the browser refuses the asset -- silently, as a console error --
+        # so a rewritten stylesheet becomes an unstyled page for no visible
+        # reason.
+        body = _INTEGRITY.sub(b"", body)
+    return body
+
+
+def ext_page(title, detail):
+    """An error the SCREEN can show. A 502 with a text/plain body renders as
+    unstyled black-on-white in the frame, which reads as the drive-in being
+    broken rather than as this page not loading."""
+    esc = lambda s: (str(s).replace("&", "&amp;").replace("<", "&lt;")
+                     .replace(">", "&gt;"))
+    return ("""<!doctype html><meta charset="utf-8"><style>
+ html,body{margin:0;height:100%%;background:#05070e;color:#cfd6ea;
+   font:600 15px Arial,Helvetica,sans-serif;display:flex;align-items:center;
+   justify-content:center}
+ div{max-width:38em;padding:0 2em;text-align:center}
+ h1{font:800 19px Arial;letter-spacing:.14em;color:#F2C14E;margin:0 0 .8em}
+ p{margin:.5em 0;color:#8f9ab8;line-height:1.5}
+ code{color:#2DE2E6;font:600 13px monospace;word-break:break-all}
+</style><div><h1>%s</h1><p><code>%s</code></p></div>""" %
+            (esc(title), esc(detail))).encode("utf-8")
+
+
 def make_handler(bridge):
     class Handler(BaseHTTPRequestHandler):
         server_version = "ravio/1.0"
@@ -1193,9 +1579,18 @@ def make_handler(bridge):
                 except Exception:
                     pass
                 bridge.last_actions = acts
+                # AMP'S OWN WORDS FOR WHY THERE ARE NONE. `flow` carries an
+                # `error` when it refuses -- `unknown lane 'TRAAVIIS'` is the one
+                # that started this -- and dropping it left the dash to guess a
+                # cause. It guessed "the console is not reachable" over a console
+                # that was answering, which is a fabricated diagnosis: invariant
+                # 6 says an absence is not a measurement, and a wrong reason is
+                # worse than none.
                 return self._send(200, json.dumps({
                     "lane": lane, "stage": stage, "actions": acts,
                     "screens": screens,
+                    "why": (flow.get("error") if isinstance(flow, dict) else None)
+                           or (f.get("error") if isinstance(f, dict) else None),
                     "console": bool(bridge.amp.base)}), "application/json")
             if path == "/voice.json":
                 profs = narrator.voicebox_profiles()
@@ -1207,8 +1602,26 @@ def make_handler(bridge):
             if path == "/narration.json":
                 # take() pops one line; the view shows the queue, what was
                 # spoken, and -- deliberately visible -- what the filter refused.
-                u = bridge.narrator.take()
-                view = bridge.narrator.view()
+                #
+                # `peek=1` is the same view WITHOUT the pop. A GET with a side
+                # effect is why only the elected narrator was allowed to call
+                # this at all: any other page polling it ate lines the speaking
+                # page would then never say. The cockpit's voice plate wants
+                # the ledger on every page and at every reload, and reading a
+                # history must not consume the future -- so it asks to peek.
+                #
+                # `limit` is how far back the ledger goes. The deque holds 200;
+                # the default 12 is sized for the two-line trail under the
+                # caption, not for a panel you have opened to scroll.
+                q = urllib.parse.parse_qs(
+                    self.path.split("?", 1)[1] if "?" in self.path else "")
+                peek = (q.get("peek") or ["0"])[0] not in ("", "0", "false")
+                try:
+                    limit = max(1, min(200, int((q.get("limit") or ["12"])[0])))
+                except ValueError:
+                    limit = 12
+                u = None if peek else bridge.narrator.take()
+                view = bridge.narrator.view(limit=limit)
                 view["next"] = u.as_dict() if u else None
                 return self._send(200, json.dumps(view), "application/json")
             # ---- a framed OUTSIDE page, made same-origin ------------------
@@ -1228,28 +1641,74 @@ def make_handler(bridge):
             if path.startswith("/ext/"):
                 rest = path[len("/ext/"):]
                 host, _, tail = rest.partition("/")
-                if host not in EXT_HOSTS:
-                    return self._send(403, b"not an allowed screen", "text/plain")
-                url = "https://%s/%s" % (host, tail)
+                if not host:
+                    return self._send(404, ext_page("no address",
+                                      "/ext/ was asked for with no host"),
+                                      "text/html; charset=utf-8")
+                # EXT_OPEN is the drive-in's decision, written out at the top of
+                # this file. With it off the two pinned screens still work and
+                # everything else is refused BY NAME rather than by a blank
+                # frame -- a refusal you cannot read is the same as a fault.
+                if not EXT_OPEN and host not in EXT_HOSTS:
+                    return self._send(403, ext_page(
+                        "not an allowed screen",
+                        "%s is outside the pinned screens, and this bridge is "
+                        "running with EXT_OPEN off" % host),
+                        "text/html; charset=utf-8")
+                # https everywhere EXCEPT a loopback host, which does not have a
+                # certificate and is the one place a plain-http server is
+                # normal. Dialling https at 127.0.0.1 fails with a TLS error
+                # that reads as the page being down.
+                scheme = "http" if host.split(":")[0] in (
+                    "localhost", "127.0.0.1", "[::1]") else "https"
+                url = "%s://%s/%s" % (scheme, host, tail)
                 if "?" in self.path:
                     url += "?" + self.path.split("?", 1)[1]
                 try:
                     req = urllib.request.Request(
-                        url, headers={"User-Agent": "ravio-screen/1.0",
-                                      "Accept": self.headers.get("Accept", "*/*")})
+                        url, headers={
+                            "User-Agent": EXT_UA,
+                            "Accept": self.headers.get(
+                                "Accept", "text/html,application/xhtml+xml,*/*"),
+                            "Accept-Language": "en-US,en;q=0.9",
+                        })
                     with urllib.request.urlopen(req, timeout=20) as fh:
                         body = fh.read()
-                        ctype = fh.headers.get("Content-Type", "application/octet-stream")
+                        ctype = fh.headers.get("Content-Type",
+                                               "application/octet-stream")
+                        # WHERE IT ENDED UP, not where it was asked for. A
+                        # redirect is followed by urlopen without telling
+                        # anyone, so a page fetched from `example.com` that
+                        # lands on `www.example.com` would have its own
+                        # root-absolute paths rewritten under the host that
+                        # redirected -- and every asset would 404 one hop later.
+                        landed = urllib.parse.urlparse(fh.geturl()).netloc or host
+                except urllib.error.HTTPError as exc:
+                    # The site's OWN error page is worth showing: a 404 from the
+                    # site says something a 404 from us does not.
+                    try:
+                        body = exc.read()
+                        ctype = exc.headers.get("Content-Type", "text/plain")
+                    except Exception:
+                        return self._send(exc.code, ext_page(
+                            "the site refused", "%s — %s" % (url, exc)),
+                            "text/html; charset=utf-8")
+                    if "text/html" in ctype:
+                        body = ext_rewrite(body, host, True)
+                    return self._send(exc.code, body, ctype)
                 except Exception as exc:
-                    return self._send(502, ("screen unreachable: %r" % exc).encode(),
-                                      "text/plain")
-                if "text/html" in ctype or "text/css" in ctype:
-                    pre = ("/ext/%s/" % host).encode()
-                    text = body
-                    for attr in (b'href="/', b'src="/', b"href='/", b"src='/"):
-                        text = text.replace(attr, attr[:-1] + pre)
-                    text = text.replace(b'url(/', b'url(' + pre)
-                    body = text
+                    # Named, and with the address in it. "screen unreachable"
+                    # alone cannot tell a typo from a site that is down.
+                    return self._send(502, ext_page("could not reach it",
+                                      "%s — %r" % (url, exc)),
+                                      "text/html; charset=utf-8")
+                # JavaScript is rewritten as well. An absolute https:// url in a
+                # script is unambiguously somewhere to go, and leaving those
+                # alone is how a page loads its own chrome and then fetches
+                # every piece of content from outside the proxy.
+                if "text/html" in ctype or "text/css" in ctype \
+                        or "javascript" in ctype:
+                    body = ext_rewrite(body, landed, "text/html" in ctype)
                 return self._send(200, body, ctype)
 
             if path == "/inspect.json":
@@ -1260,6 +1719,22 @@ def make_handler(bridge):
                     (q.get("name") or [""])[0],
                     (q.get("lane") or [""])[0] or bridge.world.current_lane,
                 )), "application/json")
+            if path == "/ruling.json":
+                q = urllib.parse.parse_qs(
+                    self.path.split("?")[1] if "?" in self.path else "")
+                nm = (q.get("name") or [""])[0]
+                # Path().name on amp's side already refuses traversal; the
+                # quote here is so a name with a space reaches it intact.
+                d = bridge._amp("/api/ruling?name=%s"
+                                % urllib.parse.quote(nm)) if nm else None
+                return self._send(200, json.dumps(
+                    d or {"ok": False, "error": "no such ruling"}),
+                    "application/json")
+            if path == "/culater.json":
+                # ThreadingHTTPServer, so the one-off 29-request discovery
+                # blocks this connection and nothing else.
+                return self._send(200, json.dumps(bridge.culater(
+                    force="refresh" in self.path)), "application/json")
             if path == "/favicon.ico":
                 # The browser asks for this unprompted on every load, and a 404
                 # for it is a red line in the console that is not a fault. The

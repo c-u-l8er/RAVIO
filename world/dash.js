@@ -186,8 +186,14 @@ function tube(c, x, y, w, h, v, bar, name) {
   c.fillText(name.toUpperCase(), x + r, gy + h + 16);
 }
 
+// The tube rack's footprint in design space, named once. `x0/base/span` were
+// recomputed inline at three sites already; dashClip() is a fourth reader and
+// the one that has to agree with all of them, so it reads this rather than
+// making a fourth copy of the arithmetic.
+export const RACK = { x: 982, base: 790, w: 30 * (13 + 8) - 8, top: 790 - 74 };
+
 function tubeRack(c, gauges, selected, hover, hoverT) {
-  const x0 = 982, base = 790, span = 30 * (13 + 8) - 8;
+  const x0 = RACK.x, base = RACK.base, span = RACK.w;
   // base+16 (the labels) must clear the wheel rim at ~809, and
   // base-th (the tube tops) must stay below the dash lip at ~713.
   const names = Object.keys(gauges || {});
@@ -220,6 +226,290 @@ function tubeRack(c, gauges, selected, hover, hoverT) {
   });
 }
 
+// --- the shifter ------------------------------------------------------------
+// A four-position gate on the console, RIGHT OF THE WHEEL. The gap is real
+// estate that already existed: the wheel's rim ends at x=1438 and the DRIVE
+// dial's begins at 1622, so 1452..1604 is the one column on this dash wide
+// enough for a control and empty.
+//
+// Why a shifter rather than a row of buttons. The cockpit's whole argument is
+// that an instrument should be the thing it represents (§10) -- a rating is a
+// tube because a tube is either lit or dark, the road is the page because the
+// page is glued to a surface that is there. A mode selector in a car is a
+// gearstick, it has detents you can feel, and it is always in exactly one of
+// them. A tab bar would have been three pixels cheaper and one metaphor
+// poorer.
+//
+// The gears, top to bottom, in the order a real gate has them:
+//
+//   P   PARK      pulled over on the shoulder; the drive-in is showing
+//   R   REEL      the c u l8er films, full frame
+//   C   CAMERA    the room, and the mic that records into the app
+//   D   DRIVE     the road. Everything the cockpit did before this existed.
+//
+// P-R-C-D is P-R-N-D with the neutral position given a job. That is not a pun
+// for its own sake: N is the gear where the engine runs and the car does not
+// move, which is exactly what the camera scene is.
+export const GEARS = [
+  { id: 'P', name: 'PARK',   sub: 'the drive-in' },
+  { id: 'R', name: 'REEL',   sub: 'c u l8er' },
+  { id: 'C', name: 'CAMERA', sub: 'the room + mic' },
+  { id: 'D', name: 'DRIVE',  sub: 'the road' },
+];
+export const SHIFT = { x: 1452, y: 828, w: 152, h: 240, r: 16 };
+
+// One detent's rect, in design space. Shared by the painter and the hit test
+// for the same reason monRect() is: a second copy of these numbers is a
+// clickable region that drifts away from the drawn one on the first tweak.
+function detent(i) {
+  const padY = 34, gap = (SHIFT.h - padY * 2) / (GEARS.length - 1);
+  return { cx: SHIFT.x + 42, cy: SHIFT.y + padY + i * gap, r: 21 };
+}
+
+// THE HOOD'S TOP EDGE, which is a curve and not a line. drawDash paints it as
+// `moveTo(0, topY+40)` -> `quadraticCurveTo(DW/2, topY-46, DW, topY+40)`: it
+// runs 752 at the outer corners and its crown reaches y=709 in the middle.
+//
+// Exported because the stage is CLIPPED to it. Same discipline as monRect and
+// mirrorRect -- the thing that paints the shape and the thing that cuts against
+// it read one definition, or the content stops following the dashboard the
+// first time the hood moves.
+export const HOOD = { edge: 752, ctrl: 666 };
+
+// Where the stage's picture goes: the WINDSHIELD, and it runs all the way DOWN
+// TO THE HOOD rather than stopping short of it. The scenes deliberately do not
+// take the whole frame -- you are sitting in a car looking at something, and the
+// shifter that got you there has to stay under your hand.
+//
+// `h` is the rect down to the hood's DEEPEST point (the outer corners at 752).
+// The dashboard is genuinely painted over the band above that -- the stage sits
+// at z-index 5 and the dash canvas at 6, with dashClip() keeping the canvas
+// from swallowing the pointer everywhere else. So the picture disappears behind
+// the crown of the hood in the middle and reaches further down at the edges,
+// exactly where the hood does.
+export function stageRect(look, W, H) {
+  const s = W / DW;
+  const ty = H - DH * s - look * (H * 0.17);
+  // A GAP ON THREE SIDES, the same one the park screen leaves. Flush to the
+  // frame the reel and the camera were screens you could not see past, and the
+  // road, the stars and the signs behind them are the reason this is a cockpit
+  // and not a media player -- the argument the park settled, applied to the two
+  // scenes that had not had it yet.
+  //
+  // NOT on the bottom. That edge runs behind the hood, which is the whole point
+  // of the dashboard being painted in front: a margin there would lift the
+  // picture off the dash and leave a stripe of sky between the two.
+  const gap = edgeGap(W, H, 1);
+  return { x: gap, y: gap, w: Math.max(40, W - gap * 2),
+           h: Math.max(0, ty + HOOD.edge * s - gap) };
+}
+
+// HOW DEEP THE CURVE BITES, in client pixels -- the gap between the hood's
+// deepest point (752, at the outer corners) and its crown, which for a
+// quadratic is at t=0.5: 0.25*752 + 0.5*666 + 0.25*752 = 709.5.
+//
+// The renderer spends this as padding at the bottom of the stage. Without it
+// the scenes lay content out all the way down to 752 and the clip then eats
+// whatever landed in the middle -- observed as the reel's transport bar and the
+// last row of the track list being sliced off by the crown of the hood. A clip
+// is not a layout: the content has to be told where the shape ends.
+export function hoodDepth(look, W, H, pr) {
+  const s = W / DW;
+  const crown = 0.25 * HOOD.edge + 0.5 * HOOD.ctrl + 0.25 * HOOD.edge;
+  return (HOOD.edge - crown) * s / pr;
+}
+
+// HOW FAR ABOVE THE CROWN THE DASHBOARD REACHES, in client pixels.
+//
+// The monitor's bezel starts at design y 680 and the tube rack's label at 702,
+// both well above the hood's crown at 709.5 -- so with the dash painted on top
+// (dashClip), those two reach up into the scene. That is correct: an instrument
+// panel overlapping the bottom of a windshield is what an instrument panel
+// does. What must NOT happen is a CONTROL being hidden behind one, and the
+// reel's transport bar sat exactly there.
+//
+// So this is spent on the few things that have to clear the instruments, not on
+// the whole stage: paid as extra padding everywhere it would cost every scene
+// its height to solve one bar's problem. Measured at 1280x577: 22.0px, which
+// puts the bar's bottom edge at 307.6 against a bezel top of 307.7.
+export function dashReach(look, W, H, pr) {
+  const s = W / DW;
+  const crown = 0.25 * HOOD.edge + 0.5 * HOOD.ctrl + 0.25 * HOOD.edge;
+  const top = Math.min(MON.y - 44, RACK.top - 18);
+  return Math.max(0, (crown - top) * s / pr);
+}
+
+// WHERE THE HOOD'S TOP EDGE IS AT A GIVEN x, in client pixels. The edge is a
+// quadratic, so the dashboard reaches about 20px higher three quarters across
+// than it does at the far corner -- anything that has to end where the hood
+// BEGINS has to ask where the hood is at its own position rather than assume
+// the crown or the corner.
+export function hoodYAt(xClient, look, W, H, pr) {
+  const s = W / DW;
+  const ty = H - DH * s - look * (H * 0.17);
+  const edge = (ty + HOOD.edge * s) / pr;
+  const ctrl = (ty + HOOD.ctrl * s) / pr;
+  const t = Math.max(0, Math.min(1, xClient / (W / pr)));
+  const u = 1 - t;
+  return u * u * edge + 2 * u * t * ctrl + t * t * edge;
+}
+
+// THE DASH CANVAS'S OWN CLIP: everything from the hood's curve DOWNWARD, in
+// client pixels.
+//
+// This is what actually puts the dashboard above a scene. The canvas is
+// `inset:0` with `pointer-events:auto` -- it is the cockpit's hit surface --
+// so simply raising it over the stage would make the stage unclickable
+// everywhere. Clipped to the hood, it only takes the pointer where the
+// dashboard actually is, and the scene beneath it keeps every click above the
+// curve while being genuinely painted over below it.
+//
+// Only applied out of D. In D the canvas also draws the mirror housings (536),
+// the top-centre pill (40) and the morph plate, all of which are ABOVE the
+// hood and would be clipped away.
+export function dashClip(look, W, H, pr) {
+  const s = W / DW;
+  const ty = H - DH * s - look * (H * 0.17);
+  const w = W / pr, h = H / pr;
+  const edge = (ty + HOOD.edge * s) / pr;
+  const ctrl = (ty + HOOD.ctrl * s) / pr;
+  // Design-space box -> a client-pixel subpath. Multiple subpaths in one
+  // clip-path union under the nonzero rule, which is exactly what is wanted:
+  // the dash keeps everything inside ANY of these shapes.
+  const box = (x, y, bw, bh) => {
+    const x0 = x * s / pr, y0 = (ty + y * s) / pr;
+    const x1 = (x + bw) * s / pr, y1 = (ty + (y + bh) * s) / pr;
+    return ' M ' + x0.toFixed(1) + ' ' + y0.toFixed(1)
+         + ' L ' + x1.toFixed(1) + ' ' + y0.toFixed(1)
+         + ' L ' + x1.toFixed(1) + ' ' + y1.toFixed(1)
+         + ' L ' + x0.toFixed(1) + ' ' + y1.toFixed(1) + ' Z';
+  };
+  return 'M 0 ' + edge.toFixed(1)
+       + ' Q ' + (w / 2).toFixed(1) + ' ' + ctrl.toFixed(1)
+       + ' ' + w.toFixed(1) + ' ' + edge.toFixed(1)
+       + ' L ' + w.toFixed(1) + ' ' + h.toFixed(1)
+       + ' L 0 ' + h.toFixed(1) + ' Z'
+    // THE MONITOR AND THE TUBE RACK POKE ABOVE THE HOOD, and clipping to the
+    // curve alone cut them off. Reported as the TV screen not being in front of
+    // the reel and camera scenes, and that is exactly what it was: the bezel
+    // starts at design y 680 (drawMonitor's `m.y - 40`) and the rack's LANE
+    // RATINGS label at 702, both above the hood's 752 -- so the top of the
+    // monitor panel and the label were sliced flat by the clip while the scene
+    // showed through where they should have been.
+    //
+    // Derived from the same constants the two are drawn with rather than a
+    // hand-picked band, so a moved instrument keeps its own air.
+    + box(MON.x - 20, MON.y - 44, MON.w + 40, MON.h + 62)
+    + box(RACK.x - 8, RACK.top - 18, RACK.w + 16, 90);
+}
+
+
+// DOES THE SHIFTER STILL HAVE ITS OWN AIR? Same question and same answer as
+// mirrorClear(): the monitor grows across the console as the eye goes down and
+// would draw its control rows straight over the gate. A measured overlap, so
+// the painter and the hit test cannot disagree about whether the stick is
+// there -- a clickable gear under a control row is a click that fires the
+// wrong thing.
+//
+// Losing it while leaning in costs nothing: a non-D gear forces `look` back to
+// 0 (there is no cockpit to lean into while you are parked at the drive-in), so
+// the stick is always under your hand in exactly the states you reach for it.
+export function shiftClear(look, nRows, tvOn) {
+  if (tvOn) return false;
+  const m = monRect(look, nRows, tvOn);
+  return !(SHIFT.x < m.x + m.w && SHIFT.x + SHIFT.w > m.x &&
+           SHIFT.y < m.y + m.h && SHIFT.y + SHIFT.h > m.y);
+}
+
+// Which detent a design-space point is in, or -1. The plate's full width, and
+// a band per gear rather than the 21px circle -- a detent is a thing you knock
+// the stick into, not a target you have to hit.
+export function shiftAt(x, y) {
+  if (x < SHIFT.x || x > SHIFT.x + SHIFT.w) return -1;
+  if (y < SHIFT.y || y > SHIFT.y + SHIFT.h) return -1;
+  let best = -1, bd = 1e9;
+  for (let i = 0; i < GEARS.length; i++) {
+    const d = Math.abs(y - detent(i).cy);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+
+function drawShifter(c, st) {
+  const g = SHIFT, sel = Math.max(0, GEARS.findIndex(x => x.id === (st.gear || 'D')));
+  const hov = (st.hover || {}).kind === 'gear' ? (st.hover.index ?? -1) : -1;
+  const ht = st.hoverT || 0;
+
+  // console plate
+  rr(c, g.x, g.y, g.w, g.h, g.r);
+  const plate = c.createLinearGradient(g.x, g.y, g.x, g.y + g.h);
+  plate.addColorStop(0, '#1b1409'); plate.addColorStop(1, '#0a0a10');
+  c.fillStyle = plate; c.fill();
+  c.lineWidth = 2.5; c.strokeStyle = P.rim; c.globalAlpha = 0.75; c.stroke();
+  c.globalAlpha = 1;
+
+  // the gate: a slot the knob actually runs in
+  const a = detent(0), z = detent(GEARS.length - 1);
+  c.lineCap = 'round';
+  c.beginPath(); c.moveTo(a.cx, a.cy); c.lineTo(z.cx, z.cy);
+  c.lineWidth = 26; c.strokeStyle = '#04050a'; c.stroke();
+  c.lineWidth = 22; c.strokeStyle = '#0b0d16'; c.stroke();
+  c.lineCap = 'butt';
+
+  GEARS.forEach((gr, i) => {
+    const d = detent(i);
+    const on = i === sel, hot = i === hov ? ht : 0;
+    // the notch
+    c.beginPath(); c.arc(d.cx, d.cy, 9, 0, Math.PI * 2);
+    c.fillStyle = on ? 'rgba(0,0,0,0)' : 'rgba(255,255,255,' + (0.10 + 0.22 * hot).toFixed(3) + ')';
+    c.fill();
+    // the letter, out to the right of the gate
+    c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.font = on ? '900 26px "Arial Black",Arial' : '800 22px Arial';
+    c.fillStyle = on ? P.accent
+               : 'rgba(255,255,255,' + (0.42 + 0.45 * hot).toFixed(3) + ')';
+    c.fillText(gr.id, d.cx + 26, d.cy - 5);
+    c.font = '600 10px Arial';
+    c.fillStyle = on ? 'rgba(242,193,78,0.72)'
+               : 'rgba(255,255,255,' + (0.22 + 0.3 * hot).toFixed(3) + ')';
+    c.fillText(gr.name, d.cx + 26, d.cy + 10);
+    // the SUBTITLE only under the pointer. It says what the gear is for, which
+    // you want while choosing and not while driving -- four permanent captions
+    // in a 152px column is a wall of small type on an instrument panel.
+    if (hot > 0.02) {
+      c.font = '600 10px Arial';
+      c.fillStyle = 'rgba(45,226,230,' + (0.85 * hot).toFixed(3) + ')';
+      c.fillText(gr.sub, d.cx + 26, d.cy + 23);
+    }
+    c.textBaseline = 'alphabetic';
+  });
+
+  // THE KNOB, at the selected detent. `st.gearT` is eased by the caller and is
+  // a POSITION along the gate, not a flag -- the stick slides between notches
+  // the way a stick does, so the gear you are in is legible from the hardware
+  // and not only from which letter is amber.
+  const t = typeof st.gearT === 'number' ? st.gearT : sel;
+  const i0 = Math.max(0, Math.min(GEARS.length - 1, Math.floor(t)));
+  const i1 = Math.max(0, Math.min(GEARS.length - 1, Math.ceil(t)));
+  const d0 = detent(i0), d1 = detent(i1), f = t - i0;
+  const kx = d0.cx + (d1.cx - d0.cx) * f, ky = d0.cy + (d1.cy - d0.cy) * f;
+
+  c.beginPath(); c.arc(kx, ky, 16, 0, Math.PI * 2);
+  const kn = c.createRadialGradient(kx - 5, ky - 6, 2, kx, ky, 18);
+  kn.addColorStop(0, '#5b4a2a'); kn.addColorStop(0.55, '#241a10');
+  kn.addColorStop(1, '#0a0a10');
+  c.fillStyle = kn; c.fill();
+  c.lineWidth = 2.5; c.strokeStyle = P.accent; c.stroke();
+  c.beginPath(); c.arc(kx - 4, ky - 5, 4.5, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(255,255,255,0.20)'; c.fill();
+
+  // NO PLATE CAPTION. `GEAR` sat at y 1059, and D's own label runs 1034..1057 --
+  // so the bottom detent read as a three-line stack, "D / DRIVE / GEAR", and the
+  // caption looked like part of the gear's name rather than a label for the
+  // control. A shifter with four letters and a knob in a gate does not need to
+  // announce that it is a shifter.
+}
+
 // The monitor. In the original this is where the film plays. Here it is the
 // dashboard TV: a now-playing card while flying, and the TRAAVIIS controls when
 // the pilot leans in. `look` expands it toward the whole dash rather than
@@ -228,9 +518,28 @@ function tubeRack(c, gauges, selected, hover, hoverT) {
 const DW = 1920, DH = 1080;
 const MON = { x: 352, y: 720, w: 576, h: 324 };
 
-function monRect(look, nActions, tvOn) {
+// The rows this panel will actually DRAW. Screens first, then actions -- the
+// same list drawMonitor() renders and hitTest() indexes into.
+export function monRows(st) {
+  return ((st.screens || []).length + (st.actions || []).length) || 1;
+}
+
+// `nRows`, and it used to be `nActions`. The panel is sized from the rows it
+// draws, and the rows are screens PLUS actions -- so sizing from actions alone
+// was wrong whenever a lane had screens and no controls, which is exactly what
+// a lane whose console is unreachable looks like. Measured on `core`/TRAAVIIS:
+// 2 screens, 0 actions, panel sized for ONE row and drawing TWO.
+//
+// Three things read this rect, so one wrong number was three faults:
+//   drawMonitor  drew rows past the bottom of its own panel
+//   hitTest      offered a click region that did not match what was drawn
+//   mirrorClear  believed the panel stopped 78px above where it did, so the
+//                mirrors stayed up over it -- which is what "the controls panel
+//                is broken because of the mirrors" actually was. The mirrors
+//                inherited the fault; they did not cause it.
+function monRect(look, nRows, tvOn) {
   const t = Math.min(1, Math.max(0, (look - 0.05) / 0.75));
-  const rows = Math.max(1, Math.min(7, nActions || 1));
+  const rows = Math.max(1, Math.min(7, nRows || 1));
   // A selected website takes almost the whole screen: you are reading a page
   // now, not glancing at a dash monitor. The control list keeps the smaller
   // target, because that one is meant to be read WITH the instruments.
@@ -260,9 +569,30 @@ function drawMonitor(c, m, st, i) {
   // The station label and the ON AIR lamp sit ABOVE the screen rect, so with a
   // page loaded they are the only dashboard left on screen -- furniture around
   // something that is no longer a dashboard readout.
+  //
+  // The framed page's ADDRESS deliberately does not go here. Measured at full
+  // lean, 1280x577: the screen rect starts at y = -106, so this line lands at
+  // -122 and is never drawn; and anywhere lower is behind the iframe, which is
+  // DOM at z-index 9 against this canvas at 6. The address bar is #tvbar,
+  // positioned by placeTv() alongside the frame it labels.
   if (!st.tv) {
+  // It opens the controls, so it has to look like something you can press.
+  // A label that acts on click and never says so is the same defect the dials
+  // had: a control that does something has to say so on approach.
+  const labHot = (st.hover || {}).kind === 'label' ? (st.hoverT || 0) : 0;
   c.fillStyle = P.accent; c.font = '700 17px Arial'; c.textAlign = 'left';
-  c.fillText('traaviis.com', m.x + 6, m.y - 16);
+  const lw = c.measureText(P.label).width;
+  c.globalAlpha = 0.55 + 0.45 * labHot;
+  c.fillText(P.label, m.x + 6, m.y - 16);
+  c.fillRect(m.x + 6, m.y - 11, lw, 1);
+  c.globalAlpha = 1;
+  if (labHot > 0.01) {
+    c.font = '700 12px Arial';
+    c.globalAlpha = labHot;
+    c.fillText('CONTROLS', m.x + 14 + lw, m.y - 16);
+    c.globalAlpha = 1;
+    c.font = '700 17px Arial';
+  }
   if (Math.floor(i / 12) % 2 === 0) {
     c.beginPath(); c.arc(m.x + m.w - 16, m.y - 21, 7, 0, Math.PI * 2);
     c.fillStyle = P.warn; c.fill();
@@ -273,9 +603,30 @@ function drawMonitor(c, m, st, i) {
 
   // screen
   rr(c, m.x, m.y, m.w, m.h, 10); c.fillStyle = '#04060c'; c.fill();
+
+  // HOVER, and only as an instrument. `hitTest` offers `monitor` exactly when
+  // the screen is a thing you could open -- leaned in far enough to aim at,
+  // and no page on it yet -- so the glow answers the same question the click
+  // does. It is deliberately NOT on the open page: the frame you are already
+  // reading does not need to be told it is under the pointer.
+  // Drawn as a shadow rather than a stroke so it reads as the glass lighting
+  // up, and outside the clip below so it is not cut off at the screen edge.
+  const monHot = (st.hover || {}).kind === 'monitor' ? (st.hoverT || 0) : 0;
+  if (monHot > 0.004) {
+    c.save();
+    c.shadowColor = 'rgba(45,226,230,' + (0.55 * monHot).toFixed(3) + ')';
+    c.shadowBlur = 26 * monHot;
+    rr(c, m.x, m.y, m.w, m.h, 10);
+    c.lineWidth = 2; c.strokeStyle = 'rgba(45,226,230,' + (0.7 * monHot).toFixed(3) + ')';
+    c.stroke(); c.stroke();          // twice: one pass is a faint bloom
+    c.restore();
+  }
+
   c.save(); rr(c, m.x, m.y, m.w, m.h, 10); c.clip();
   const g = c.createLinearGradient(0, m.y, 0, m.y + m.h);
-  g.addColorStop(0, 'rgba(45,226,230,0.12)');
+  // The glass brightens under the pointer as well as rimming, so the whole
+  // panel responds rather than just its outline.
+  g.addColorStop(0, 'rgba(45,226,230,' + (0.12 + 0.1 * monHot).toFixed(3) + ')');
   g.addColorStop(1, 'rgba(0,0,0,0)');
   c.fillStyle = g; c.fillRect(m.x, m.y, m.w, m.h);
 
@@ -314,11 +665,18 @@ function drawMonitor(c, m, st, i) {
   } else if (m.t < 0.35) {
     // now-playing card
     const cx = m.x + m.w / 2;
+    const gi = Math.max(0, GEARS.findIndex(x => x.id === (st.gear || 'D')));
+    const parked = (st.gear || 'D') !== 'D';
     c.textAlign = 'center';
     c.fillStyle = P.accent; c.font = '800 22px Arial';
-    c.fillText('W.W.W. RAVIO', cx, m.y + 42);
+    c.fillText(parked ? GEARS[gi].id + ' · ' + GEARS[gi].name : 'W.W.W. RAVIO',
+               cx, m.y + 42);
     c.fillStyle = 'rgba(255,255,255,0.38)'; c.font = '600 12px Arial';
-    c.fillText('NOW FLYING', cx, m.y + 64);
+    // NOT "NOW FLYING" WHILE PARKED. The card is the one readout that names
+    // what the cockpit is doing, and a car stopped on the shoulder reporting
+    // flight is invariant 1 in its plainest form -- a state the viewer cannot
+    // read off anything in front of them, because it is not happening.
+    c.fillText(parked ? GEARS[gi].sub.toUpperCase() : 'NOW FLYING', cx, m.y + 64);
     c.fillStyle = '#fff'; c.font = '800 34px Arial';
     c.fillText(String(st.lane || '—'), cx, m.y + 128);
     c.fillStyle = 'rgba(255,255,255,0.55)'; c.font = '600 15px Arial';
@@ -328,7 +686,8 @@ function drawMonitor(c, m, st, i) {
     c.beginPath(); c.moveTo(m.x + 40, m.y + m.h - 96);
     c.lineTo(m.x + m.w - 40, m.y + m.h - 96); c.stroke();
     c.fillStyle = 'rgba(255,255,255,0.30)'; c.font = '600 12px Arial';
-    c.fillText('V · look down for controls', cx, m.y + m.h - 56);
+    c.fillText(parked ? 'the shifter is beside the wheel · Esc for D'
+                      : 'V · look down for controls', cx, m.y + m.h - 56);
   } else {
     // TRAAVIIS controls, on the screen
     const scr = st.screens || [];
@@ -349,11 +708,6 @@ function drawMonitor(c, m, st, i) {
     c.fillStyle = P.accent; c.font = '700 22px Arial';
     c.fillText('TRAAVIIS CONTROLS  ·  ' + String(st.lane || '—').toUpperCase()
       + '  ·  STAGE ' + String(st.stage || '—').toUpperCase(), m.x + 28, m.y + 44);
-    if (!acts.length) {
-      c.fillStyle = 'rgba(255,255,255,0.4)'; c.font = '600 22px Arial';
-      c.fillText('no controls available — the console is not reachable',
-                 m.x + 28, m.y + 110);
-    }
     if (st.firing || st.result) {
       c.textAlign = 'right';
       c.fillStyle = st.firing ? P.accent
@@ -386,6 +740,30 @@ function drawMonitor(c, m, st, i) {
                    m.x + 42, ry + rowH * 0.52 + 20);
       }
     });
+    // AFTER the rows, and in the slot the first action row would have taken.
+    // It was drawn at a fixed `m.y + 110` before anything else, which is inside
+    // row 0 -- so on a lane with screens and no controls the sentence was
+    // printed straight through "the code editor · amp console". It is a
+    // statement about the ACTIONS, so it belongs where the actions would be.
+    if (!acts.length) {
+      const ry = m.y + 70 + scr.length * rowH;
+      if (ry + 30 <= m.y + m.h - 8) {
+        // SAY WHICH NOTHING. This was one hard-coded sentence -- "the console
+        // is not reachable" -- printed whenever the action list was empty, for
+        // any reason. Measured with the console up and answering: amp had
+        // replied `unknown lane 'TRAAVIIS'`, and the dash reported it as the
+        // console being down. A cause nobody measured is invariant 6 in the
+        // one place a pilot goes to find out what is wrong.
+        const why = st.console === false
+          ? 'no controls — the console is not reachable'
+          : st.controlsWhy
+            ? 'no controls — ' + st.controlsWhy
+            : 'no controls published for this lane at this stage';
+        c.textAlign = 'left';
+        c.fillStyle = 'rgba(255,255,255,0.4)'; c.font = '600 22px Arial';
+        c.fillText(why, m.x + 42, ry + 30);
+      }
+    }
   }
   c.restore();
 }
@@ -395,11 +773,193 @@ let frameI = 0;
 // The monitor's rect in real screen pixels, using the same transform drawDash
 // applies. The iframe is positioned with this, so the live page lands exactly
 // inside the bezel instead of being eyeballed into place.
-export function tvRect(look, nActions, W, H, tvOn) {
+// THE PARK SCREEN. In P the drive-in is not a panel on the windshield -- it is
+// the dashboard's own TV, GROWN, the same gesture the `traaviis.com` label
+// makes when it opens the controls: the monitor swells out of its own bezel
+// rather than a new surface appearing over the top of it. `t` is eased by the
+// renderer, so this is a pure lerp from where the monitor rests to where it
+// ends up.
+//
+// A GAP ON EVERY SIDE. It stopped at the frame's edges first and that was
+// wrong: a screen flush to the glass is a screen you cannot see past, and the
+// road, the stars and the signs behind it are the reason this is a cockpit and
+// not a browser. `gap` is design-space, so the margin scales with everything
+// else instead of thinning out on a large window.
+export const PARK = { gap: 0.045, right: 0.75, bottom: MON.y + MON.h };
+
+// THE GAP EVERY SCREEN LEAVES AROUND ITSELF, in client pixels. One definition
+// for the park screen and the stage, so the two cannot drift into being nearly
+// the same margin -- which is worse than either being wrong, because it reads
+// as a mistake rather than as a choice.
+//
+// Off the VIEWPORT, not the design canvas: the dash is anchored to the bottom
+// of the frame, so on a short window design y=0 is already above the top of the
+// screen and a design-space margin computed there lands off it entirely.
+export function edgeGap(W, H, pr) {
+  return Math.max(14, Math.round(Math.min(W, H) * PARK.gap)) / (pr || 1);
+}
+
+// `from` is the rect the screen grows OUT of, handed in by the renderer as
+// tvRect(...) -- the live monitor glass, not a copy of MON.
+//
+// It used to hard-code MON, and that is only the right answer at look=0. Shifting
+// into P from a leaned-in cockpit eases `look` down while this eases up, so the
+// monitor was being drawn lifted and swollen (monRect grows with the lean) while
+// the box started from the RESTING rect: the grow began somewhere the screen was
+// not, which is exactly the "doesn't even match the size of the tv screen" that
+// was reported. Reading the same function #tv is pinned with means the two
+// cannot disagree.
+export function parkRect(W, H, t, from) {
+  const s = W / DW;
+  const ty = H - DH * s;
+  const k = Math.max(0, Math.min(1, t === undefined ? 1 : t));
+  const e = k * k * (3 - 2 * k);  // smoothstep; a linear grow reads mechanical
+
+  // THE GAP IS MEASURED OFF THE VIEWPORT, not off the design canvas -- and the
+  // first version got that wrong in a way only a short window shows. The dash
+  // is anchored to the BOTTOM of the frame, so on a 1280x577 window design y=0
+  // is already 143px above the top of the screen: a 52-design-px top margin
+  // computed there put the screen's top edge at client y = -108. A margin has
+  // to be a margin against the thing it is a margin from.
+  const gap = edgeGap(W, H, 1);
+
+  // End: inset by the gap on the left, top and right, and stopping at the bezel
+  // line, so the screen grows out of its own housing rather than sliding away
+  // from it.
+  const at = from || { x: MON.x * s, y: ty + MON.y * s,
+                       w: MON.w * s, h: MON.h * s };
+  const bottom = ty + PARK.bottom * s;
+  const to = { x: gap, y: gap, w: W - gap * 2, h: Math.max(60, bottom - gap) };
+
+  const x = at.x + (to.x - at.x) * e;
+  const y = at.y + (to.y - at.y) * e;
+  const w = at.w + (to.w - at.w) * e;
+  const h = at.h + (to.h - at.h) * e;
+  // The SCREEN half ends three quarters of the way across the FRAME, so the
+  // split is expressed against the box actually being drawn -- held as a
+  // constant fraction it would slide across the picture while the box grew.
+  const split = w > 1 ? Math.max(0.35, Math.min(0.94, (W * PARK.right - x) / w)) : 0.76;
+  // FADE THROUGH THE MONITOR'S OWN POSITION. At t=0 the box sits exactly where
+  // the screen already is, and no lerp makes a bordered, rounded div line up
+  // pixel-for-pixel with a bezel painted on a canvas -- the mismatch is at its
+  // most visible precisely where the two shapes are closest. So for the first
+  // third of the travel it is not drawn at all and the monitor you are looking
+  // at is the monitor; it becomes opaque once it has left, which is the only
+  // stretch where there is anything to see. Symmetric, so leaving folds back
+  // into the bezel the same way.
+  // 0.5, not 0.32. Measured every frame: at 0.32 the fade was complete by 72ms
+  // -- three frames at the ~30fps this page runs while a scene is opening --
+  // which reads as a pop rather than a dissolve. Half the travel gives it five
+  // or six, and the box is still inside the monitor's own footprint for most of
+  // them, which is the stretch the fade exists to cover.
+  const kf = Math.max(0, Math.min(1, e / 0.5));
+  return { x, y, w, h, t: e, split, gap, fade: kf * kf * (3 - 2 * kf) };
+}
+
+export function tvRect(look, nRows, W, H, tvOn) {
   const s = W / DW;
   const ty = H - DH * s - (tvOn ? 0 : look * (H * 0.17));
-  const m = monRect(look, nActions, tvOn);
+  const m = monRect(look, nRows, tvOn);
   return { x: m.x * s, y: ty + m.y * s, w: m.w * s, h: m.h * s };
+}
+
+// --- the mirrors ------------------------------------------------------------
+// Two housings on stalks, mounted at the outer top corners of the hood and
+// extending well ABOVE it -- wing mirrors, not another panel on the dash face.
+// Each one centres on one of the two big dials (evidence at 176, drive at
+// 1744), because the stalk has to come from somewhere and the dial bosses are
+// the only structure out there.
+//
+// Design space, like everything else here, so the pair holds its place relative
+// to the instruments through every lean and every window shape. The hood's top
+// edge runs y=752 at the outer corners; a housing bottom at 707 clears it, and
+// the stalk crosses the last 50px into the shell.
+//
+// The GLASS is not drawn. A <video> is pinned inside each housing by the
+// renderer, the same arrangement the monitor already uses for its iframe --
+// canvas paints the fitting, DOM plays the picture.
+export const MIRROR = { w: 304, h: 171, y: 536, r: 12, inset: 7,
+                        lx: 24, rx: DW - 328 };
+
+// Where a mirror's GLASS lands in canvas pixels, under drawDash's transform.
+// Same job and same discipline as tvRect(): the thing that paints the housing
+// and the thing that pins the video into it read one definition.
+export function mirrorRect(side, look, W, H, tvOn) {
+  const s = W / DW;
+  const ty = H - DH * s - (tvOn ? 0 : look * (H * 0.17));
+  const i = MIRROR.inset;
+  const x = (side === 'left' ? MIRROR.lx : MIRROR.rx) + i;
+  return { x: x * s, y: ty + (MIRROR.y + i) * s,
+           w: (MIRROR.w - i * 2) * s, h: (MIRROR.h - i * 2) * s };
+}
+
+// DOES THIS MIRROR STILL HAVE ITS OWN AIR?
+//
+// The monitor grows toward the full frame as the eye goes down -- 352..928 at
+// rest, 150..1770 leaned in -- and on the way it takes the space the housings
+// are mounted in. The canvas handles that by itself, because drawMonitor()
+// paints after drawMirror() and simply covers it; the <video> pinned into the
+// housing does NOT, and floated over the control rows at z-index 7. Reported as
+// the camera being z-indexed above the screen, which is what it looked like.
+//
+// A measured overlap and not a threshold on `look`: the two rects reach each
+// other at different leans (the monitor is not centred at rest), and a constant
+// picked by eye would need re-picking the first time MON or MIRROR moves.
+export function mirrorClear(side, look, nRows, tvOn) {
+  if (tvOn) return false;
+  const m = monRect(look, nRows, tvOn);
+  const x = side === 'left' ? MIRROR.lx : MIRROR.rx;
+  // The label plate sits 19px above the housing and is part of the fitting.
+  const y = MIRROR.y - 19, h = MIRROR.h + 19;
+  return !(x < m.x + m.w && x + MIRROR.w > m.x &&
+           y < m.y + m.h && y + h > m.y);
+}
+
+function drawMirror(c, side, st) {
+  const x = side === 'left' ? MIRROR.lx : MIRROR.rx;
+  const y = MIRROR.y, w = MIRROR.w, h = MIRROR.h;
+  const live = side === 'left' ? st.camOn : st.vidOn;
+
+  // the stalk, drawn first so the housing sits on top of its own mount
+  const sx = x + w / 2;
+  c.beginPath();
+  c.moveTo(sx - 13, y + h - 6); c.lineTo(sx + 13, y + h - 6);
+  c.lineTo(sx + 9, 764); c.lineTo(sx - 9, 764); c.closePath();
+  const sg = c.createLinearGradient(sx - 13, 0, sx + 13, 0);
+  sg.addColorStop(0, '#0b0f1c'); sg.addColorStop(0.5, P.panel2); sg.addColorStop(1, '#0b0f1c');
+  c.fillStyle = sg; c.fill();
+  c.lineWidth = 2; c.strokeStyle = P.rim; c.globalAlpha = 0.6; c.stroke();
+  c.globalAlpha = 1;
+
+  rr(c, x, y, w, h, MIRROR.r);
+  c.fillStyle = '#05070e'; c.fill();
+  c.lineWidth = 3; c.strokeStyle = live ? P.accent : P.rim;
+  c.globalAlpha = live ? 1 : 0.55; c.stroke(); c.globalAlpha = 1;
+
+  // A DARK HOUSING WITH NOTHING IN IT is indistinguishable from a rendering
+  // fault, and the left one is off by default -- so the empty state has to say
+  // which nothing it is. Only drawn when the glass is dark; a live mirror has
+  // its own picture and does not want a caption over it.
+  if (!live) {
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillStyle = 'rgba(255,255,255,0.30)'; c.font = '700 13px Arial';
+    c.fillText(side === 'left' ? 'CAMERA OFF' : 'NO REEL LOADED', x + w / 2, y + h / 2 - 7);
+    c.fillStyle = 'rgba(255,255,255,0.18)'; c.font = '600 11px Arial';
+    c.fillText(side === 'left' ? 'click to look behind the scenes'
+                               : 'c-u-l8er.link', x + w / 2, y + h / 2 + 13);
+    c.textBaseline = 'alphabetic';
+  }
+  // The label sits ABOVE the housing, which is open sky -- and open sky is
+  // where the billboards are. Amber text straight onto a passing sign is two
+  // pieces of writing in the same place, so it gets its own ground first.
+  const tag = side === 'left' ? 'BEHIND THE SCENES' : 'C U L8ER';
+  c.textAlign = 'left';
+  c.font = '700 11px Arial';
+  const tw = c.measureText(tag).width;
+  rr(c, x + 1, y - 19, tw + 14, 16, 5);
+  c.fillStyle = 'rgba(4,6,12,0.82)'; c.fill();
+  c.fillStyle = live ? P.accent : 'rgba(255,255,255,0.42)';
+  c.fillText(tag, x + 8, y - 8);
 }
 
 export function drawDash(c, W, H, st) {
@@ -447,12 +1007,38 @@ export function drawDash(c, W, H, st) {
   c.fillStyle = 'rgba(255,255,255,0.5)'; c.font = '600 13px Arial';
   c.fillText('UNITS/SEC', 1744, 1024);
 
+  // Mounted on the hood, so they are painted after it and before everything
+  // that stands in front of it. Gone while a page is up, for the same reason
+  // the pill and the HUD panels are: the screen takes the whole frame and two
+  // mirrors floating over a web page are two mirrors in the way. Gone as soon
+  // as the growing monitor reaches them, too -- drawMonitor() below would cover
+  // the housing anyway, but the LABEL sits above it and would survive as a
+  // caption for something no longer there.
+  const nRows = monRows(st);
+  // Not out of D. The housings are mounted in the windshield, which is the
+  // exact rectangle a scene takes (stageRect), so painting them under a scene
+  // is a fitting drawn behind something opaque -- and its label plate, which
+  // sits in open sky above the housing, would be the one part that showed.
+  if ((st.gear || 'D') === 'D')
+    for (const side of ['left', 'right'])
+      if (mirrorClear(side, look, nRows, !!st.tv)) drawMirror(c, side, st);
+
   tubeRack(c, st.gauges, st.tube,
            (st.hover || {}).kind === 'tube' ? st.hover.name : null, st.hoverT || 0);
   wheel(c, 1246, 1016, 192, st.roll || 0);
-  drawMonitor(c, monRect(look, (st.actions || []).length, !!st.tv), st, frameI);
+  // After the wheel and before the monitor: it is console furniture mounted
+  // beside the column, so it sits on the dash face and under anything that
+  // grows over the dash face.
+  if (shiftClear(look, nRows, !!st.tv)) drawShifter(c, st);
+  drawMonitor(c, monRect(look, monRows(st), !!st.tv), st, frameI);
 
   // top-centre pill: the milepost where the year used to be.
+  //
+  // NOT OUT OF D EITHER. The pill sits at design y 40..132, which is inside the
+  // stage -- so with a scene up it is painted underneath one, contributing
+  // nothing but a rectangle ghosting through wherever the stage is less than
+  // opaque. There is no flight to report while you are parked, which is the
+  // same argument the page branch below already makes.
   //
   // NOT WHILE A PAGE IS UP. At full lean the iframe starts a few pixels below
   // the pill's top edge, so all that survives is a sliver of its amber stroke
@@ -460,8 +1046,8 @@ export function drawDash(c, W, H, st) {
   // its lid showing. There is no flight to report while you are reading a web
   // page anyway; this is the same call as hiding the HUD panels and the voice
   // controls, which the same page already displaces.
-  if (!st.tv) {
-  const pillW = 520, pillH = 92, pillX = DW / 2 - pillW / 2, pillY = 40;
+  if (!st.tv && (st.gear || 'D') === 'D') {
+  const pillW = PILL.w, pillH = PILL.h, pillX = PILL.x, pillY = PILL.y;
   const bearing = (st.steer > 0.04 ? 'BEARING RIGHT'
                  : st.steer < -0.04 ? 'BEARING LEFT' : 'HOLDING STRAIGHT');
   c.save();
@@ -489,8 +1075,12 @@ export function drawDash(c, W, H, st) {
   c.textAlign = 'center';
   c.fillStyle = 'rgba(255,255,255,0.42)';
   c.font = '600 ' + Math.max(13, Math.round(H * 0.015)) + 'px Arial';
-  c.fillText(look > 0.5 ? 'V · look up      ↑/↓ · select'
-                        : 'V · look down into the cockpit', W * 0.5, H - 14);
+  // V DOES NOTHING OUT OF D -- a scene owns the keyboard -- so offering it
+  // there is a caption for a control that has been taken away. G walks the
+  // gate and Esc drops back into D, which are the two that still answer.
+  c.fillText((st.gear || 'D') !== 'D' ? 'G · next gear      Esc · back to the road'
+             : look > 0.5 ? 'V · look up      ↑/↓ · select'
+                          : 'V · look down into the cockpit', W * 0.5, H - 14);
 
   // Last, and inside the same design transform the instruments were drawn in,
   // so the plate grows out of the dial rather than appearing on top of it.
@@ -519,6 +1109,23 @@ export function drawDash(c, W, H, st) {
 // All of these are DESIGN-space rectangles (1920x1080). The renderer converts.
 export const DESIGN = { w: DW, h: DH };
 
+// The top-centre pill, in design space. Exported because the cockpit's voice
+// plate has to sit UNDER it and there is no other way to find out where it is:
+// it is painted on the canvas, so the document cannot see it, and it was
+// therefore invisible to every scan for overlapping boxes. Same discipline as
+// monRect/tvRect -- the thing that draws it and the thing that avoids it read
+// one definition, so they cannot drift apart.
+export const PILL = { w: 520, h: 92, x: DW / 2 - 260, y: 40 };
+
+// Where the pill lands in CANVAS pixels, under the same transform drawDash()
+// uses. Returns null when a page is up, because the pill is not drawn then.
+export function pillRect(look, W, H, tvOn) {
+  if (tvOn) return null;
+  const s = W / DW;
+  const ty = H - DH * s - look * (H * 0.17);
+  return { x: PILL.x * s, y: ty + PILL.y * s, w: PILL.w * s, h: PILL.h * s };
+}
+
 // Where any instrument grows to. Inset rather than full-bleed so the thing it
 // grew out of is still visible around the edge -- otherwise the morph reads as
 // a screen change rather than as this object opening.
@@ -540,7 +1147,7 @@ export function sourceRect(kind, name, st) {
     return { x: x0 + i * slot, y: base - th, w: tw, h: th, r: 5 };
   }
   if (kind === 'monitor' || kind === 'screens') {
-    const m = monRect(st.look || 0, (st.actions || []).length, !!st.tv);
+    const m = monRect(st.look || 0, monRows(st), !!st.tv);
     return { x: m.x, y: m.y, w: m.w, h: m.h, r: 14 };
   }
   return { x: DW / 2 - 60, y: DH / 2 - 40, w: 120, h: 80, r: 10 };
@@ -587,6 +1194,29 @@ export function hitTest(px, py, W, H, st) {
   // back into design space
   const x = px / s, y = (py - ty) / s;
 
+  // THE STATION LABEL, and it is a control rather than a caption. `traaviis.com`
+  // sits on the bezel above the glass and did nothing: it is outside the monitor
+  // rect, so hitTest fell through to "the click was meant for the world behind
+  // it" and picked a billboard instead. Tested FIRST because at rest it lands at
+  // y=704, a few pixels above the tube rack's band and inside `lookToggle`'s.
+  //
+  // Only drawn when no page is up (drawMonitor), so only offered then -- the
+  // one state where the menu it opens is the thing that would appear.
+  if (!st.tv) {
+    const m = monRect(look, monRows(st), false);
+    if (x >= m.x && x <= m.x + 150 && y >= m.y - 34 && y <= m.y - 4)
+      return { kind: 'label' };
+  }
+
+  // THE SHIFTER, before the tube rack and long before `lookToggle`. It lives on
+  // the dash face at y 828..1068, which `lookToggle`'s `y > 712` swallows
+  // whole -- so tested late it would never be reached and every click on the
+  // gate would toggle the lean instead of changing gear.
+  if (shiftClear(look, monRows(st), !!st.tv)) {
+    const gi = shiftAt(x, y);
+    if (gi >= 0) return { kind: 'gear', index: gi, name: GEARS[gi].id };
+  }
+
   // tube rack
   const names = Object.keys(st.gauges || {});
   if (names.length) {
@@ -603,7 +1233,7 @@ export function hitTest(px, py, W, H, st) {
   // control rows, only while leaning in and only when no page is on the TV
   if (look > 0.35 && !st.tv) {
     const rows = (st.screens || []).concat(st.actions || []);
-    const m = monRect(look, (st.actions || []).length, false);
+    const m = monRect(look, monRows(st), false);
     const rowH = Math.max(44, Math.min(72, (m.h - 92) / Math.max(1, rows.length)));
     for (let k = 0; k < Math.min(9, rows.length); k++) {
       const ry = m.y + 70 + k * rowH;
@@ -620,11 +1250,18 @@ export function hitTest(px, py, W, H, st) {
     if (Math.hypot(x - gx, y - gy) <= 132) return { kind: 'gauge', name: kind };
   }
 
-  // THE MONITOR ITSELF, while you are leaning in and no page is loaded. This is
-  // the screen, not the frame around it: the rows sit on it and are tested
-  // first above, so anything else on the glass opens the screen.
-  if (look > 0.35 && !st.tv) {
-    const m = monRect(look, (st.actions || []).length, false);
+  // THE MONITOR ITSELF, at ANY lean, whenever no page is loaded. This is the
+  // screen, not the frame around it: the rows sit on it and are tested first
+  // above, so anything else on the glass opens the screen.
+  //
+  // The `look > 0.35` gate that used to be here made the screen unaimable in
+  // the state you are actually in most of the time. Measured while flying
+  // (look = 0) across the whole frame: `monitor` appeared 0 times, and the
+  // glass returned `lookToggle` like the rest of the dash face -- so pointing
+  // at the screen did nothing and hovering it could not light anything up.
+  // The rows stay gated, because the rows are only drawn while leaning in.
+  if (!st.tv) {
+    const m = monRect(look, monRows(st), false);
     if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h)
       return { kind: 'monitor' };
   }
