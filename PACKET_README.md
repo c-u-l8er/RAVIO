@@ -1,5 +1,11 @@
 # RAVIO — M1 + M2 packet, 2026-08-04
 
+> **How to run it moved to [`README.md`](README.md) on 2026-08-07.** Everything
+> in *this* file is the 2026-08-04 packet and is dated where it stands. The old
+> bootstrap list was four commands and predated the deck, the wall, the accounts
+> tab and the fetcher — a bootstrap list that does not start the thing you are
+> trying to use is worse than none, because it looks complete.
+>
 > **Updated 2026-08-04, 22:00.** This file was written at 17:16 and the project kept
 > moving for five hours. Three things it said are no longer true and are corrected in
 > place below: sign legibility **has** been tested against a real encoder; the cockpit,
@@ -269,34 +275,7 @@ claim I made, not one the data forced.
 
 ## Running it
 
-```
-cd RAVIO
-python3 tools/vendor.py          # copies three.module.js + backdrop.jpg, records provenance
-python3 bridge.py --once         # one pass, prints world.json + a probe block
-python3 bridge.py --port 8890    # serve the world at http://127.0.0.1:8890
-```
-
-Voice, in a second terminal — the road drives fine without it:
-
-```
-bash tools/voicebox.sh            # 127.0.0.1:17493, models load on first use
-```
-
-Measurement, once it is running:
-
-```
-python3 tools/soak_report.py --hours 24   # §6.5; refuses to extrapolate a short span
-python3 tools/dial_check.py               # the change-rate measurement that set S=300
-bash    tools/legibility.sh               # §6.3 static: needs chrome + ffmpeg
-bash    tools/legibility_motion.sh        # §6.3 approach: the one that actually bites
-```
-
-The soak needs a **displayed** window. Backgrounded, the page runs at 1 fps and the
-report will tell you so rather than average it in.
-
-The bridge reads `.amp/amp.db` **read-only** and never writes to amp. A console is
-optional: without one the derived ratings are simply absent and the road keeps driving.
-
-The vendored engine and sky are excluded from this archive — they are unmodified copies
-of files in `~/Projects/Travelmonstr/`, and `world/assets/PROVENANCE.json` records the
-exact source path and sha256 of each. Run `tools/vendor.py` to restore them.
+**Moved to [`README.md`](README.md)**, which is where somebody looking for it
+will look. One copy: a bootstrap list that exists twice is a bootstrap list that
+is wrong in one of the two places, and you find out which by following the wrong
+one.

@@ -2408,6 +2408,117 @@ in another, `Esc`/`G` walking the gate, and zero console errors.
 
 ---
 
+### 10.5 The keys, and going outside — SPECCED 2026-08-07, not built
+
+**The saucer on the steering wheel hub is the ship you are sitting in.**
+
+This is not a metaphor added for this section; it is already true in the code.
+`world/dash.js:32` exports `saucer(c, s)` and `wheel()` calls it at `rad * 0.0041`
+(`dash.js:107`) to paint the wheel's hub. The same function, character for character,
+draws the flying saucer on `c-u-l8er.link/ravio/`. The emblem under your hands and the
+craft you are inside have always been the same drawing at two scales.
+
+So *going outside* is not a new scene invented for authentication. It is the one gesture
+that lets you look at the hub from the other side.
+
+#### The slot
+
+A **keys slot** on the dash, right of the wheel and left of the monitor. Empty when
+signed out; a key hangs in it when a walltube session is live, and the key turns —
+a short rotation, not a loop — when a broadcast is actually on air. It is the only
+control on the dashboard that reports a fact about a machine that is not this one.
+
+**The rect must be measured, not assumed.** §10.4 found the shifter's column by
+measuring what was empty (wheel rim ends 1438, DRIVE dial starts 1622) and that column
+is now spent on the P/R/C/D gate at 1452–1604. The keys need their own measured gap;
+do not hand-place them next to the gate and discover the collision in a screenshot.
+Cf. §10.4's rule that the HUD collision was only ever visible as pixels.
+
+#### Outside is a MODE, not a scene — and this overrides §10.4's rule (2)
+
+§10.4 rule (2) says a scene is pinned to `stageRect()` — the windshield above the dash
+lip — so that no scene grows its own way out of the frame. **The outside view is
+deliberately exempt.** It is full-bleed: the dashboard is gone, because you are not
+behind it.
+
+This is a real override and it is recorded as one. The justification is that rule (2)
+protects the *cockpit's* composition from scenes that forget they are inside a car, and
+this view's entire content is that you are not in the car. R and C remain pinned; P
+already grew out of the bezel to z-index 10; outside is the third and last exception,
+and the spec should refuse a fourth without an argument this specific.
+
+Consequences that follow immediately, each of which is a thing that has bitten before:
+
+- **Two elements, two things to hide** (§10.4 Round 5c). Entering outside hides the dash
+  canvases, the dial layer, `#topstack`, the voice bar and the stage. The branch that
+  forgets one is always the one that runs least often — so hiding is one function,
+  called from one place, listing every element by name.
+- **`#dashcv` is `inset:0` + `pointer-events:auto`.** The same trap as `#gl` and the
+  stage. Outside must either clip the canvas to nothing or hide it outright, or the
+  beam will track a cursor whose clicks all land on a dead dashboard.
+- **`holdT` still owns the stopping.** Rule (1) is not overridden. Outside feeds the
+  existing stop term like every gear does; it does not introduce a second kind of
+  not-moving. It is a mode *layered over* whatever gear you were in, and leaving it
+  returns you to that gear.
+
+#### What it looks like
+
+Ported from `c-u-l8er.link/ravio/`, which is canvas 2D and about ninety lines. Three
+pieces:
+
+| element | what it is |
+|---|---|
+| `#saucer` | the emblem, drawn **once** into a 520×360 canvas, then moved by CSS transform |
+| `#beam` | a full-frame canvas at `mix-blend-mode:screen`, redrawn every frame |
+| the loop | eases the ship toward the pointer, banks it, and aims the beam |
+
+The numbers that make it feel alive, taken from the source rather than re-invented:
+
+- Position eases at `x += (tx - x) * 0.08`; target is `W*0.5 + mX*W*0.34` horizontally
+  and near the top vertically, dipping toward the cursor.
+- Bank is `rot = -mX*11 - vel*0.7` — it leans into the turn **and** into its own
+  velocity, which is why it reads as a craft rather than a sprite.
+- Idle sway is **stronger when untouched** (`2.4` vs `1.0`). An untouched ship drifts;
+  a handled one settles. Do not normalise these to one constant.
+- The beam is a quad from a narrow `span*0.16` at the hull to a wide `span*0.62` where
+  it lands, plus a brighter inner core at 0.32 width and a radial landing glow, all
+  breathing on `0.72 + 0.18*sin(t*0.002)`.
+
+**Port it, do not re-derive it.** §10.3's mirror work established that checking a
+formula against your own prediction is testing the arithmetic against itself. This
+geometry is already tuned and already shipped on a live page.
+
+#### The beam is the login form
+
+Where the beam lands is where the sign-in field sits. The saucer tracks your hand; the
+field is under the light. Sign-in is a magic link (§13.4), so the field takes an email
+address and nothing else — there is no password to type into a beam.
+
+Three states, and the ship's behaviour distinguishes them without any text:
+
+| state | ship |
+|---|---|
+| signed out | hunting — tracks the cursor, beam wide, looking for you |
+| link sent | holding — beam locked on the field, sway damped |
+| signed in | rising — beam narrows and lifts, ship recedes, mode exits to the cockpit |
+
+**Do not put a spinner in the beam.** The whole point of the abduction gesture is that
+the wait is the animation.
+
+#### The gotchas already known
+
+- **A pane that is not displayed runs at 1 fps** (§6.5). Every timing above is a
+  wall-clock ease, so a hidden pane will make all of them look broken. Measure with
+  ≥2.4 s samples per §10.4, or drive the state directly through a `window.__*` hook.
+- `mix-blend-mode:screen` over a full-bleed dark field is correct; over the *lit 3D
+  scene* it is not, and §10.4 Round 7 already found that a translucent surface over a
+  lit scene reads as a smudge. Outside draws its own background.
+- The beam canvas is sized by `DPR` with `setTransform(DPR,0,0,DPR,0,0)` and re-sized on
+  `resize`. Skipping the re-size gives a beam that is correct until the first window
+  change and subtly wrong forever after.
+
+---
+
 ## 11. Narration
 
 ### The order of operations is non-negotiable
@@ -2726,21 +2837,60 @@ archived replays. Appointment viewing. It works.
 It also sidesteps most of §13's operational pain: no 48-hour Twitch cycling, far less
 memory-leak exposure, no undisclosed-daily-quota risk.
 
-### The pipeline
+### The pipeline — REPLACED 2026-08-07. The browser is the encoder.
 
 ```
-three.js r185 (pin 0.185.1 exactly) · WebGLRenderer · WebGL2
+RAVIO cockpit, in a REAL displayed window on the laptop
+      ↓  getDisplayMedia({preferCurrentTab:true})   ← composited tab: GL + both dash
+      ↓                                                canvases + #tv iframe + stage
+      +  deskRecDest.stream                         ← §10.3's audio bus, already built
       ↓
-Chrome (pinned build) --headless=new + real GPU, under Xvfb
+   one MediaStream, H.264 forced          ←  ~2 Mbps, ONE upload from the house
+      ↓  WHIP (HTTP POST of an SDP offer)
       ↓
-x11grab + PipeWire null sinks → ffmpeg → NVENC, 1080p30 CBR, 2 s GOP
-      ↓
-MediaMTX v1.19.3 on localhost      ← the encoder never sees the internet
-      ↓
-ffmpeg tee → YouTube (H.264 + AAC)
+walltube.traaviis.com — Phoenix + ex_webrtc, one Fly.io machine
+      ├── WHEP  ──────────────→ paying subscribers      (sub-second, RTP forward)
+      └── Membrane.RTMP.Sink ─→ YouTube · Twitch · X    (H.264 passthrough + AAC)
 ```
 
-### The landmines, each of which costs a day if rediscovered
+**The single most important consequence: twelve of the thirteen landmines below stop
+applying.** No Xvfb, no x11grab, no NVENC-vs-VAAPI decision, no OBS, no MediaMTX, no
+hand-tuned `itsoffset`, no YouTube daily-quota exposure, no `enableAutoStop`. The
+browser's own WebRTC stack does the encoding and the congestion control, and the fan-out
+to the public platforms happens on a machine in a datacentre instead of on a home uplink.
+
+Three things this resolves that were blocked from other directions:
+
+1. **The iframe TV becomes broadcastable.** §9 ruled out "play any website" because
+   `HTMLTexture` excludes cross-origin iframes. That constraint is about *texturing a
+   page onto geometry*. Window capture never touches it — the same escape hatch that
+   let `#tv` be a DOM iframe pinned to a rect rather than a texture.
+2. **§6.5's frame-time proof becomes earnable.** It "cannot be earned headless at all"
+   and needed Xvfb plus a real window. Under this design the broadcast *is* the real
+   displayed window, so the soak measures the thing it claims. The instrument built on
+   2026-08-04 finally has the conditions it was written for.
+3. **Landmine 11 — the home uplink — is defused by the restream, not despite it.**
+   The laptop uploads exactly one ~2 Mbps stream no matter how many destinations there
+   are. Four platforms from the house would have been ~8 Mbps against a measured 12 Mbps
+   ceiling; four platforms from Fly is still one stream out the door.
+
+**Audio does not come from tab capture**, even though Chrome supports it on Linux.
+§10.3 already built `deskAC → gain → {analyser, recDest, monitor}` with a
+`createMediaStreamDestination` at `world/index.html:6059`. Take that track and combine it
+with the display video track into one `MediaStream`. Two reasons: the VU meter calibrated
+to −60..0 dBFS then meters *the actual broadcast* rather than a parallel path, and the
+gain slider that already moves the file and the meter together moves the stream too.
+
+**2 Mbps is a measured floor, not a guess.** §6.3's encoder test put worst-case luma
+SSIM at **0.9927 at 2000 kbps** for RAVIO's own text. Do not drop below it to save
+bandwidth without re-running that test — the signs are the content, and an unreadable
+sign is not a cheaper stream, it is no stream.
+
+### The landmines of the path NOT taken
+
+**Kept deliberately.** This list is the record of a day-per-item that would otherwise be
+re-spent if the browser-encoder route fails and the ffmpeg pipeline has to come back.
+Only items 11 and 13 bear on the current design; the rest are the ffmpeg/Xvfb/OBS path.
 
 0. **This is a HYBRID-graphics laptop, and which GPU you land on decides everything
    below. Corrected 2026-08-04** — an earlier revision of this section said "this box is
@@ -2826,6 +2976,337 @@ changing throttling at 4 a.m. `systemd Restart=always` plus a heartbeat.
 
 ---
 
+### 13.1 walltube — SPECCED 2026-08-07, not built
+
+**`walltube.traaviis.com` is the ON AIR lamp made true.** Until it exists, the lamp on
+the monitor bezel is a decoration; the cockpit says the words and nothing leaves the
+room. walltube is the machine that makes the lamp a claim about the world.
+
+It is a separate codebase and a separate deploy: an Elixir/Phoenix application on one
+Fly.io machine with one SQLite volume. It does four things and no others.
+
+1. **Accepts one broadcast** over WHIP, from one authenticated operator.
+2. **Serves it to subscribers** over WHEP, sub-second.
+3. **Restreams it** to YouTube Live, Twitch and X over RTMPS.
+4. **Carries a chat** that reaches back into the cockpit.
+
+It does not render, does not know what a milepost is, and does not talk to amp. The
+cockpit is the only thing that knows what the picture means; walltube moves pixels and
+sentences. Keeping that line clean is what lets walltube be restarted, redeployed or
+lost without touching the harness.
+
+### 13.2 The stack
+
+| layer | choice | why |
+|---|---|---|
+| app | Phoenix 1.8 + LiveView | the chat and the viewer count are the app; LiveView is the shortest path to both |
+| media | `ex_webrtc` | WHIP and WHEP are first-class; the `elixir-webrtc/apps` **Broadcaster** example is this exact product |
+| restream | `Membrane.RTMP.Sink` | RTMP **and RTMPS**; wants H.264 video + AAC audio, which is exactly what we will hand it |
+| store | `ecto_sqlite3` on a Fly volume | one broadcast has one origin, so the single-host volume limit costs nothing |
+| auth | `phx.gen.auth`, magic link | Phoenix 1.8's default is passwordless — no password to store, which matches the repo's posture on secrets |
+
+**A single SFU node covers well under 100 viewers**, and §0's own audience research
+(Nothing, Forever fell from ~20k concurrent to 8–9 while the tech kept working) says
+that ceiling is not the binding constraint. Do not build for a scale the genre has never
+delivered; build the cap (§13.7) instead.
+
+**Boombox is not the answer here.** It is the obvious first reach — one line for
+`rtmp → hls` — but its **RTMP is input-only**; there is no RTMP output. The restream leg
+has to be a Membrane pipeline with `Membrane.RTMP.Sink`, or a sidecar ffmpeg. Prefer the
+former: it keeps one supervision tree, and a sink that dies is a child that restarts.
+
+### 13.3 Ingest — and why H.264 is forced at the publisher
+
+The cockpit publishes **H.264, not VP8**, by filtering
+`RTCRtpSender.getCapabilities('video')` down to `video/H264` and passing it to
+`setCodecPreferences()` **before** `createOffer()`.
+
+This one line decides whether the Fly machine is cheap or impossible. With H.264 in, the
+server **remuxes** — depayload RTP to access units, hand them to the RTMP sink, never
+decode a frame. With VP8 in, every RTMP destination needs a full 1080p30 transcode, which
+a shared-CPU Fly machine will not sustain, and the failure mode is not an error but a
+stream that falls progressively further behind.
+
+Audio is transcoded regardless: WebRTC speaks **Opus**, RTMP wants **AAC**. That is cheap
+and unavoidable. Video passthrough is the thing worth protecting.
+
+**MEASURED 2026-08-07 — H.264 is offered, and it is capped at 720p30.**
+`RTCRtpSender.getCapabilities('video')` on this machine's Chrome (147, X11 Linux)
+returns six H.264 variants alongside VP8/VP9/AV1:
+
+| `profile-level-id` | profile | level |
+|---|---|---|
+| `42001f` | constrained baseline | 3.1 |
+| `42e01f` | baseline | 3.1 |
+| `4d001f` | **main** | 3.1 |
+
+each in both `packetization-mode=0` and `=1`. Main profile with packetization-mode 1 is
+exactly what `Membrane.RTMP.Sink` wants, so **the passthrough design holds and no video
+transcode is required.** `getDisplayMedia` is present; Opus is present.
+
+**But every variant offered is level 3.1, which is 1280×720@30 — not the 1080p30 §13
+assumed.** All six carry `level-asymmetry-allowed=1`, so the *answer* may specify a
+higher level and walltube can raise it. This is a **server obligation that no amount of
+WHEP testing will surface**, because a browser viewer will happily accept 720p and
+report success. Two consequences:
+
+- §13's *"target 1080p30 as the safe default"* is a claim about the ffmpeg path, not
+  this one. Until walltube's answer is written and the resulting resolution measured,
+  **the honest planning number is 720p30.**
+- 720p30 at the measured 2 Mbps floor is not obviously worse — §6.3's legibility test is
+  about whether text survives the encoder, and fewer pixels at the same bitrate means
+  more bits per pixel. It also halves §13.7's egress. **Do not treat the cap purely as a
+  loss; re-run §6.3 at 720p before deciding to fight it.**
+
+Still log the negotiated codec from the SDP answer and put it on the dash next to the
+keys. Capability is a runtime fact and this measurement was taken in one browser build
+on one day; the broadcast will run in whatever Chrome is installed then.
+
+**Keyframes are the non-obvious one.** WebRTC encoders emit an IDR when they are asked to
+— on PLI/FIR — not on a schedule. RTMP platforms want a keyframe roughly every 2 s and
+will produce ugly, slow-to-join players without one. So **walltube sends a periodic PLI
+to the publisher** to force the cadence its RTMP sinks need. This is a server obligation,
+not a browser setting, and it will not be discovered by testing WHEP alone: WHEP viewers
+get their keyframe on join and everything looks fine.
+
+### 13.4 Identity — one tier, magic link
+
+`phx.gen.auth` passwordless. Email in, link out, session back. One `users` table, one
+boolean `is_broadcaster` that exactly one account has.
+
+- **Chat requires an account.** Watching does not require one; speaking does. That is
+  the smallest gate that makes moderation possible at all.
+- **Broadcast requires `is_broadcaster`.** The WHIP endpoint checks it. There is no
+  second credential, no stream key to leak into a screenshot of the dashboard — which
+  matters, because the dashboard is on camera by construction.
+- The cockpit's keys slot (§10.5) holds the session, not a key file.
+
+### 13.5 Chat, and where it lands in the cockpit
+
+Chat is Phoenix PubSub + Presence, rendered in LiveView on the walltube page and pushed
+back down to the cockpit over the same socket the bridge already polls.
+
+**In the cockpit it renders to the RIGHT of the angled pane, in R and C.** Three
+constraints that are already settled and must not be re-litigated:
+
+- The pane is `rotateY(11deg)` with `perspective` on the **wrapper**, so both share one
+  vanishing point (§10.4 Round 2). A chat column that is a *sibling of the pane inside
+  that wrapper* inherits the same room for free. Give it its own `perspective` and it
+  gets its own vanishing point and comes unglued — the exact defect that put the mirror
+  control bar back on its own origin in §10.3.
+- The transport bar is already a sibling and already spends `--dashreach`. §10.4 Round 4
+  ruled that **only the bar spends it**; the chat column does not, or every scene pays
+  the height.
+- `edgeGap()` is ONE exported definition (§10.4 Round 7). The column uses it. Two
+  margins that are nearly the same reads as a mistake rather than a choice.
+
+**The inbound gate is not the outbound gate.** §11's moderation runs server-side on
+`POST /speak` for text on its way to the voice. Chat is text on its way *in*, from
+people who are not the operator, and it needs its own filter with its own rules. Building
+chat without it and retrofitting later means shipping the unfiltered version first, which
+is the one version that cannot be taken back.
+
+### 13.55 Aggregated chat — one column, many rooms
+
+**The picture goes out to four places; the talking should come back from all four.**
+Researched 2026-08-07. Two of the three external platforms are readable, one is not.
+
+| platform | read path | auth | cost |
+|---|---|---|---|
+| **YouTube** | `liveChatMessages.streamList` | OAuth, own broadcast | quota units, **see below** |
+| **Twitch** | EventSub `channel.chat.message` (WebSocket) | OAuth `user:read:chat`, own channel | free |
+| **X** | — none — | — | — |
+
+#### YouTube: use `streamList`, never `list`
+
+`streamList` **establishes a server-streaming connection** and pushes messages as they
+arrive; `list` is a polling loop. The docs say outright that streamList exists to reduce
+polling and avoid exceeding quota, and it returns chat history on connect before going
+live. `maxResults` 200–2000, default 500.
+
+Why this matters arithmetically: the default allocation is **10,000 units/day**, and a
+polling loop at the interval YouTube itself hands back is on the order of hundreds of
+calls an hour. At any per-call cost above ~1 unit, a four-hour broadcast does not fit in
+a day's quota. streamList sidesteps the whole question by not being a loop.
+
+**But the cost is genuinely undocumented, and that is the finding.** `liveChatMessages`
+appears in *neither* the quota-cost table nor the streamList reference page. So:
+**measure the burn on the Cloud console during the first real broadcast; do not compute
+it from the docs, because the docs do not carry the number.** Budget the first broadcast
+as if it might exhaust quota, and have the failure be "YouTube chat stops arriving",
+never "the broadcast stops".
+
+`RESOURCE_EXHAUSTED` on too-frequent requests is a documented behaviour — treat it as
+back-pressure to obey, not an error to retry through.
+
+#### Twitch: EventSub, not `justinfan`
+
+Anonymous IRC read (`justinfanNNN`, no token) is real and is what most third-party
+clients use. **Do not use it here.** Twitch's own migration guide recommends EventSub
+for reading chat and the Helix API for sending, and IRC's replacement path is the one
+that will still exist in two years. This is *your own channel*, so the OAuth cost is a
+one-time authorisation plus a stored refresh token — the argument for anonymous access
+(no account to bind) does not apply.
+
+`channel.chat.message` over the EventSub WebSocket, scope `user:read:chat`. Note the
+payload shape is **not** IRC's PRIVMSG tags — some of the same information, a different
+format. Anything written against an IRC parser will need rewriting, so do not start with
+one "just to test".
+
+**No end-of-life date has been announced for IRC**, and none was found. That is not the
+same as a commitment that it will stay.
+
+#### X: not readable, and that settles X's role
+
+There is no live-broadcast chat read API. As of 2026-02-06 X moved to pay-per-usage —
+$0.005 per post read, no free tier, 2M reads/month cap, and the legacy $200 Basic tier is
+closed to new signups and was retired for existing ones after 2026-06-01. Above the cap
+the only option is Enterprise at ~$42,000/month.
+
+So **X is a write-only leg**: it needs a paid Premium subscription to receive the
+broadcast, needs a manual *Go Live* click each time (§13.6), and gives nothing back.
+That is three costs and zero returns. **X should be the last thing built and the first
+thing cut.**
+
+#### The four rules that make one column honest
+
+1. **Tag every message with its origin, and never re-order the timeline.** External
+   viewers are seconds behind the WHEP feed, so their messages arrive referring to
+   something already past. A merged column sorted by arrival is *incoherent* unless each
+   row says where it came from. Platform badges are not decoration here — they are the
+   thing that makes a mixed timeline readable. Do not attempt to compensate by
+   timestamp-shifting; you would be guessing at each viewer's buffer.
+2. **A message that came from a platform is never emitted back to a platform.** walltube
+   can relay its own subscribers outward and can read the others inward, but relaying an
+   inbound message onward creates a loop the moment two platforms are both readable.
+   One origin field, one hard rule, enforced at the boundary rather than in the UI.
+3. **Honour deletions, and state the window you cannot close.** A message a YouTube
+   moderator removes must be removed from walltube's store and from the cockpit. But the
+   dashboard is captured by `getDisplayMedia` and already restreamed — **pixels cannot
+   be recalled.** There is an irreducible few-second window in which a deleted message
+   was on the broadcast. Say so in the spec rather than discovering it in an incident.
+4. **Namespace identities.** The same handle on YouTube and on walltube is two different
+   people. Render the origin next to the name, and key on `origin|id`, never on the
+   display name — the same class of bug as §7.4's *"identify a control by what it NAMES,
+   never by how it is painted"*, and as keying briefing turns on `role|at`.
+
+#### What this does to the open decisions
+
+**It resolves decision 5 (§16) in favour of reading (1), and it makes decision 6
+harder.** Relaying Twitch chat into the cockpit means the Twitch experience is no longer
+worse than walltube's — which is exactly what Twitch's terms ask for, and Twitch stopped
+penalising combined chat in March 2026. The compliant path and the wanted path turn out
+to be the same path.
+
+But it removes the paid tier's strongest feature. If every platform's chat reaches the
+dashboard, a walltube subscriber is buying **latency alone** — sub-second picture, and a
+message that lands while the thing it is about is still on screen. That may well be
+enough; it is thinner than "your chat reaches the driver and theirs does not", and it
+should be priced and pitched honestly as what it is.
+
+### 13.6 The restream leg
+
+One H.264 elementary stream, one AAC encode, three independent `Membrane.RTMP.Sink`
+children. Independent is the point: a platform that rejects, throttles or drops must not
+take the other two — or the WHEP feed — with it. §13 landmine 4 said *the local relay is
+the fix* because the encoder should never see the internet; that reasoning survives
+intact, it has simply moved from the laptop to the Fly machine.
+
+**Per-platform facts, verified 2026-08-07:**
+
+- **YouTube Live** — RTMPS, simulcasting explicitly permitted, no additional cost.
+  The most straightforward of the three.
+- **Twitch** — simulcasting has been allowed for both Affiliates and Partners since
+  October 2023, with no exclusivity clause, and as of March 2026 Twitch no longer
+  penalises displaying a combined chat. **But two written terms bear directly on this
+  design** (see §13.7): the Twitch experience must be *at least as good* as other
+  destinations including chat engagement, and you may not direct Twitch viewers to leave
+  for a concurrent stream elsewhere.
+- **X** — RTMP via Media Studio Producer, and it is the awkward one. It requires a
+  **verified account with a paid X Premium or Premium+ subscription** to obtain a stream
+  key at all, and sending the RTMP feed is **not sufficient to go live** — someone must
+  click *Go Live* in Media Studio for each broadcast. So X is a recurring cost plus a
+  manual step that cannot be automated from walltube. **Treat X as optional and last.**
+  The sink is the same code; the account is the blocker.
+
+### 13.7 The money, honestly
+
+**Running cost, at the design bitrate:**
+
+| line | cost |
+|---|---|
+| one Fly machine | ~$3/mo, and more if the AAC encode + 3 sinks need a bigger size |
+| **dedicated IPv4** | **$2/mo — mandatory.** Fly will not route UDP over a shared v4 |
+| egress, WHEP viewers | $0.02/GB NA+EU; ~0.9 GB/hr/viewer at 2 Mbps |
+| egress, 3 RTMP sinks | ~2.7 GB/hr total, ≈$0.05/hr, regardless of audience |
+| X Premium | a monthly subscription, if X is in scope at all |
+
+Ten concurrent WHEP subscribers across 48 broadcast hours a month is roughly **$14/month
+all in.** The shape to notice is that it is *linear and unforgiving*: a hundred
+concurrent subscribers is ~$105/month in egress alone, arriving as a surprise invoice
+after the fact.
+
+**So the cap and the budget ship in v1, not as a follow-up.** A hard concurrent-viewer
+limit and a monthly bandwidth ceiling, both enforced server-side, with a *house full*
+sign when they bind. A refusal is a feature; an invoice is not. This is the same
+discipline as §6.5's soak report withholding a slope below 10 samples — the instrument
+must be willing to say no.
+
+**The open question this design creates: what does a subscriber actually buy?** The same
+picture is free on YouTube, Twitch and X. The honest answer is *latency and reach* — the
+paid feed is sub-second and its chat lands on the dashboard in the cockpit, where it can
+change what happens next; the free feeds are three to six seconds behind and talk to a
+room the driver is not in. **The free platforms are the trailer; walltube is the arcade.**
+
+**And that answer is in direct tension with Twitch's written terms**, which require the
+Twitch experience to be at least as good as other destinations *including how you engage
+with Twitch chat*, and forbid pointing Twitch viewers at a concurrent stream elsewhere.
+A paid tier whose entire value proposition is a better chat is, read plainly, the thing
+that clause is about. This is not a reason to abandon either — it is a reason to decide
+deliberately, in writing, before building the paywall. Three defensible readings:
+
+1. **Relay Twitch chat into the cockpit too**, so Twitch engagement is not worse, and
+   sell subscribers on latency alone. Compliant, and it costs the paid tier its
+   strongest feature.
+2. **Do not carry Twitch at all**, and restream to YouTube and X only.
+3. **Carry Twitch, sell latency, never link out**, and accept that clause 1 is a
+   judgement call about "at least as good".
+
+Unresolved. It is decision 5 in §16.
+
+Separately and non-technically: taking subscription income is a change in circumstances
+that can interact with benefit eligibility. That is worth checking with someone who
+knows those rules before the first payment lands, not after.
+
+### 13.8 The landmines of THIS path
+
+Found in research 2026-08-07, none yet met in practice — **this whole section is
+unverified until walltube runs.**
+
+1. **`walltube.traaviis.com` must be DNS-only — grey cloud.** `traaviis.com` resolves to
+   `104.21.32.80` / `172.67.184.107`, which is Cloudflare. **Cloudflare's proxy does not
+   carry WebRTC/UDP.** Orange-clouding this record breaks WHIP and WHEP in a way that
+   presents as a broken ICE configuration and will cost a day to trace to DNS.
+2. **The dedicated IPv4 is not optional and is not the default.** UDP requires it; a
+   shared v4 silently will not work. The app must also bind the UDP side to
+   `fly-global-services`, on the same port it is reached on — Fly rewrites the address
+   but not the port.
+3. **`ExWebRTC.ICE.FlyIpFilter`** exists for exactly this and must be wired behind a
+   `FLY_APP_NAME` check, so local development is not filtered against a network it is
+   not on.
+4. **`getDisplayMedia` needs a user gesture, every session.** The keys slot is that
+   gesture. It cannot be restored from a preference, and a broadcast therefore cannot
+   auto-resume after a page reload — which argues for treating a reload during a
+   broadcast as an incident, not a hiccup.
+5. **Do not persist broadcast state before rehydrating it.** §7's Round 10 lesson,
+   already paid for once: a save that runs before the restore erases the record. The
+   keys slot has exactly the same shape.
+6. **A hidden pane runs at 1 fps and `innerWidth` reads 0.** Every claim about the
+   broadcast's frame rate is a claim about a *displayed* window. Do not measure this
+   headless and do not believe a number that came from a hidden pane.
+
+---
+
 ## 14. Where the code lives
 
 The renderer is in `~/Projects/Travelmonstr/`; the data is in `~/ProjectAmp2/`. These
@@ -2848,8 +3329,25 @@ RAVIO/
     index.html
     journal.js  road.js  signs.js  exits.js  dash.js
   narrator/               ← §11. facts → LLM → moderation → Kokoro
-  broadcast/              ← §13. xvfb + ffmpeg + mediamtx units
+  broadcast/              ← §13. WHIP publisher: getDisplayMedia + deskRecDest
+                             (was: xvfb + ffmpeg + mediamtx units — path not taken)
 ```
+
+**walltube is NOT in this tree.** It is its own repo and its own deploy:
+
+```
+walltube/                 ← §13.1. Elixir/Phoenix, own git repo, own Fly app
+  lib/walltube/           ← accounts (magic link), chat, broadcast supervisor
+  lib/walltube_web/       ← LiveView: the watch page, the chat, the admin
+  lib/walltube/media/     ← ex_webrtc WHIP+WHEP, Membrane.RTMP.Sink ×3
+  priv/repo/migrations/   ← ecto_sqlite3
+  fly.toml                ← one machine, one volume, DEDICATED IPv4
+```
+
+The boundary is load-bearing (§13.1): walltube moves pixels and sentences and never
+learns what a milepost is. The cockpit is the only thing that knows what the picture
+means. That is what makes walltube restartable, redeployable and losable without
+touching the harness — and it is why the restream leg lives there rather than here.
 
 Art assets (`backdrop.jpg`, `ravio_logo_*.svg`, `three.module.js`) are **copied, not
 symlinked**, across the tree boundary, with their source path recorded — a symlink
@@ -3253,18 +3751,46 @@ Voicebox client at `127.0.0.1:17493` is wired, and `/voice.json` currently repor
 condition for the stream.** The proof above is still unrun — no moderation hit and no
 failover has been forced against a live synthesiser.
 
-### M6 — broadcast (3–4 days)
-Xvfb + Chrome + PipeWire + NVENC + MediaMTX + tee. `enableAutoStop:false`.
+### M6 — broadcast — **RESPECCED 2026-08-07: the browser is the encoder**
+~~Xvfb + Chrome + PipeWire + NVENC + MediaMTX + tee.~~ Replaced by
+`getDisplayMedia` + `deskRecDest` → WHIP, per §13's pipeline. `enableAutoStop:false` and
+the rest of the landmine list belong to the path not taken.
 **Proof:** a 24-hour soak with `renderer.info` and RSS logged every 5 minutes, before
 anything is public.
 
 **Status:** the soak instrument is built (§6.5) at a 1-minute cadence, and
-`tools/soak_report.py` renders the verdict. The soak itself has not been run. Note the
-constraint that instrument surfaced: **a pane that is not displayed runs at 1 fps**, so
-this proof requires a real displayed window — which is what Xvfb + Chrome is for, and
-is an argument for doing M6's plumbing *before* claiming M6's proof.
+`tools/soak_report.py` renders the verdict. The soak itself has not been run. The
+constraint that instrument surfaced — **a pane that is not displayed runs at 1 fps** —
+is now satisfied by construction rather than by Xvfb: the broadcast is the real
+displayed window on the laptop, so the soak measures the thing it claims.
+
+### M7 — walltube (§13.1–13.8) — the ON AIR lamp becomes true
+Phoenix + `ex_webrtc` + SQLite on one Fly machine. WHIP in, WHEP out, magic-link auth,
+chat, and the three RTMP sinks. Dedicated IPv4, grey-cloud DNS.
+**Proof, in this order, each earned before the next:**
+1. WHIP from the cockpit → WHEP in a second browser, and the **negotiated video codec
+   logged as H.264** (§13.3). Without that line the rest is a transcode, not a remux.
+2. A viewer chats; the message lands right of the angled pane in R and C (§13.5).
+3. One RTMP sink up, with a **measured keyframe interval ≈2 s** — the periodic-PLI
+   obligation, which WHEP-only testing cannot detect.
+4. Cap and bandwidth budget bind under a forced-low limit and produce a *house full*
+   sign (§13.7). **Prove the refusal, not just the service.**
+5. Aggregation (§13.55): a YouTube message and a Twitch message land in the same column
+   as the walltube one, each badged with its origin — and **a deletion on YouTube
+   removes the row here.** Plus the YouTube quota burn read off the Cloud console for a
+   full broadcast, since the docs do not carry the number.
+
+### M8 — the keys and the outside view (§10.5)
+Keys slot on a measured rect, full-bleed outside mode, the saucer + beam ported from
+`c-u-l8er.link/ravio/`, magic-link field under the beam.
+**Proof:** sign in from outside the ship, come back inside, and broadcast — one
+unbroken gesture, with the dash chrome fully hidden throughout and restored after.
 
 **Do not reorder M0.**
+
+**M7 before M8.** The keys slot is an affordance for a session that must already exist;
+building the door before the room means the outside view's three states (§10.5) can only
+be tested by faking them, and a faked state is the one that ships wrong.
 
 ---
 
@@ -3302,11 +3828,57 @@ is an argument for doing M6's plumbing *before* claiming M6's proof.
      repository-hermetic … but it did not exercise a qualifying deployed machine."*
      **That is the narration script, written by the harness, for free.** §11.1 says feed
      the narrator facts rather than pixels; this is the best fact source in the system.
-3. **Does the viewer ever steer?** Chat-as-input ("chat votes the next exit") is the
-   single strongest engagement mechanic in this genre's history — Twitch Plays Pokémon's
-   anarchy/democracy vote was *invented mid-stream*. It is also a moderation surface and
-   a whole subsystem. Not in v1; flagged because it changes §7.
+3. ~~**Does the viewer ever steer?**~~ **PARTIALLY RESOLVED 2026-08-07 — the viewer
+   speaks, and is not yet allowed to steer.** §13.5 puts chat in the cockpit, which
+   pulls in exactly the subsystem this decision deferred: *"a moderation surface and a
+   whole subsystem."* That is now bought deliberately rather than avoided, and §13.5's
+   inbound gate is the price.
+
+   **Steering itself is still out.** Chat-as-input ("chat votes the next exit") remains
+   the single strongest engagement mechanic in this genre's history — Twitch Plays
+   Pokémon's anarchy/democracy vote was *invented mid-stream* — and it still changes §7.
+   The distinction to hold: a message that **appears** on the dashboard is content; a
+   message that **moves the road** is a write, and invariant 1 says the road may never
+   move for a reason the viewer cannot read off a sign. Steering-by-chat has to answer
+   invariant 1 before it can be built.
 4. **Public or unlisted.** M0 should be unlisted. When it goes public is a separate call.
+5. ~~**The Twitch clause vs. the paid tier.**~~ **RESOLVED 2026-08-07, same day it was
+   opened — by aggregation (§13.55).** Relaying Twitch chat *into* the cockpit makes the
+   Twitch experience no better and no worse than walltube's, which is what the clause
+   asks for, and Twitch stopped penalising combined chat in March 2026. Reading (1)
+   below is therefore adopted: **carry Twitch, relay its chat inward, sell latency, and
+   never link out.** The cost is that decision 6 gets harder — see there.
+
+   *Original text, kept because the reasoning still governs what may not be built:*
+   Twitch's
+   written terms require the Twitch experience to be at least as good as other
+   destinations *including chat engagement*, and forbid directing Twitch viewers to a
+   concurrent stream elsewhere. walltube's paid tier sells sub-second latency **and** a
+   chat that reaches the cockpit — which is, read plainly, a better experience sold
+   elsewhere. Three defensible readings are recorded in §13.7: relay Twitch chat into
+   the cockpit too and sell latency alone; drop Twitch; or carry Twitch, sell latency,
+   and never link out. **Decide before building the paywall, not after.**
+6. **What a subscriber buys, given the same picture is free on three platforms —
+   SHARPENED 2026-08-07 and now the hardest open question in this spec.** The working
+   answer was *the free feeds are the trailer, walltube is the arcade*: the paid feed is
+   sub-second and its chat reaches the dashboard, the free feeds are behind and talk to
+   a room the driver is not in.
+
+   **Aggregation (§13.55) takes half of that answer away.** Once Twitch and YouTube chat
+   are relayed into the cockpit, everyone's message reaches the driver. What remains is
+   **latency alone** — a message that lands while the thing it is about is still on
+   screen, versus one that arrives seconds after the moment has passed. That is a real
+   difference and it may be enough. It is also much thinner than the original pitch, and
+   the whole revenue model rests on it.
+
+   Untested against a single real viewer. It should be the first thing checked once M7
+   runs, and it is cheap to check — ask the people in the free chats whether they would
+   pay for the fast one. **Do not build the paywall before that answer exists.**
+7. **Does X stay in scope at all?** *(Opened 2026-08-07.)* X costs a Premium
+   subscription to receive the stream, requires a manual *Go Live* click per broadcast
+   that cannot be automated, and has no readable chat at any price a solo project would
+   pay. Three costs, zero returns. §13.55 recommends it be the last thing built and the
+   first thing cut; this decision is whether to build it at all.
 
 ---
 
@@ -3330,3 +3902,45 @@ conducted 2026-08-04. Findings carrying explicit uncertainty in that research an
   §12 does not depend on it.
 - OBS PipeWire *audio* capture is still a third-party plugin per its own repo, though
   several 2026 blogs claim it shipped natively. §13 does not use OBS.
+
+### Research of 2026-08-07 — §10.5, §13.1–13.8, M7, M8
+
+**Read directly, not from research:** the saucer/beam implementation was fetched from
+`https://c-u-l8er.link/ravio/` and read as source; `saucer()` at `world/dash.js:32` and
+its call at `dash.js:107` were read on disk and confirmed identical. The audio bus at
+`world/index.html:6059` was read on disk. `traaviis.com`'s Cloudflare addresses were
+resolved live. The Fly org's existing apps and the fact that no dedicated IPv4 is
+currently allocated were read from `flyctl`.
+
+**From web research, and NOT independently verified — every one of these is a claim
+this spec depends on and has not yet met in practice:**
+
+- Fly.io egress at $0.02/GB (NA/EU) and the dedicated-IPv4 requirement for UDP. The
+  cost table in §13.7 is arithmetic on top of a quoted rate; nothing has been billed.
+- `Membrane.RTMP.Sink` accepting H.264 + AAC over RTMPS, and Boombox having **no** RTMP
+  output. If Boombox gains one, §13.2's reasoning should be revisited.
+- Twitch's simulcast terms, including the March 2026 combined-chat change. §13.7 and
+  §16 decision 5 rest on a reading of terms retrieved second-hand from summaries —
+  **read the actual written Terms before building the paywall.** The research itself
+  noted that a broadcast comment and the written Terms had appeared to differ, and that
+  the written Terms govern.
+- X requiring verified Premium/Premium+ for an RTMP key, and requiring a manual *Go
+  Live* click per broadcast. This makes X a recurring cost plus an un-automatable step
+  and is the reason §13.6 ranks it last.
+- Chrome tab-audio capture on Linux via `getDisplayMedia`. §13's pipeline deliberately
+  does not depend on it — audio comes from `deskRecDest` — so this claim is noted but
+  not load-bearing.
+- That `setCodecPreferences` will actually yield H.264 on *this* machine's Chrome.
+  §13.3 requires logging the negotiated codec precisely because this is unverified.
+
+**On §13.55 specifically**, one claim is *known to be missing rather than merely
+unverified*: the quota cost of `liveChatMessages.streamList` and `.list` is absent from
+Google's own quota-cost table **and** from the streamList reference page. Both were
+fetched on 2026-08-07 and neither carries the number. Any figure quoted for it elsewhere
+is community folklore. This is why §13.55 requires measuring the burn on the console
+rather than budgeting from documentation. The rest of §13.55 — streamList being
+server-push, the 10,000-unit default, `RESOURCE_EXHAUSTED` as back-pressure, EventSub's
+`user:read:chat` scope, `justinfan` anonymous IRC being real but not recommended, the
+absence of an IRC end-of-life date, and X's 2026-02-06 move to pay-per-usage with the
+retired Basic tier — comes from documentation and summaries read that day and has not
+been exercised against a live broadcast.

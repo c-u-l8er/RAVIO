@@ -849,11 +849,369 @@ class SoakLog:
         return self.n
 
 
+class Wall:
+    """The dashboard's wall: what the cockpit posted, and what came back.
+
+    One JSON object per line, append only, in RAVIO's own file -- the same
+    shape and the same guarantee as SoakLog above. It never touches amp.
+
+    KEYED ON ``origin|id``. A message id is unique only inside the service that
+    minted it, so YouTube's ids collide with Twitch's and with ours; the origin
+    is half the key. It is also half of what gets DISPLAYED, because a comment
+    with no badge saying where it came from is a claim about an audience that
+    nobody can check.
+
+    ``at`` is stamped HERE, on arrival, and the source's own timestamp is kept
+    beside it as ``said_at`` rather than instead of it. The fetcher is a browser
+    reading somebody else's page: it can be wrong about when, and a log that
+    sorts by a number the source controls can be reordered by the source.
+
+    Deduplication is by key and it is the whole reason this class holds an
+    index: a browser-driven fetch has no cursor to resume from, so it re-reads
+    the same visible comments on every pass and would otherwise append the
+    conversation again every cycle.
+    """
+
+    KEEP = ("id", "origin", "author", "text", "said_at", "url", "kind",
+            "likes", "replies", "ref", "to")
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.rows = []
+        self.keys = set()
+        if self.path.exists():
+            for line in self.path.open():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    # A half-written line from a killed process is one lost
+                    # post, not a wall that refuses to load.
+                    continue
+                self.rows.append(row)
+                self.keys.add(self._key(row))
+
+    @staticmethod
+    def _key(row):
+        return "%s|%s" % (row.get("origin") or "ravio", row.get("id"))
+
+    def add(self, row):
+        """Append unless the key is already held. Returns the row, or None."""
+        out = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        for k in self.KEEP:
+            if k in row:
+                out[k] = row[k]
+        out.setdefault("origin", "ravio")
+        if not out.get("id"):
+            # Ours to mint, and only ours: an inbound row without an id cannot
+            # be deduplicated, so it is refused by the caller rather than given
+            # a fresh id here (which would re-add it on every pass).
+            out["id"] = "r%d" % int(time.time() * 1000)
+        key = self._key(out)
+        with self.lock:
+            if key in self.keys:
+                return None
+            with self.path.open("a") as fh:
+                fh.write(json.dumps(out, separators=(",", ":")) + "\n")
+            self.keys.add(key)
+            self.rows.append(out)
+        return out
+
+    def latest(self, limit=120):
+        # Newest first, by ARRIVAL. See the class docstring: sorting on the
+        # source's own clock hands the ordering to the source.
+        with self.lock:
+            return list(reversed(self.rows[-limit:]))
+
+
+class Social:
+    """Which accounts the wall watches, and how the fetcher is getting on.
+
+    NO CREDENTIALS LIVE HERE, and that is a design constraint rather than a
+    to-do. The fetcher drives a real browser against a profile the operator
+    signed into by hand, once; RAVIO never sees a password, never holds a token
+    and never sends one anywhere. So this file holds only: which page to read,
+    how to find the comments on it, how often, and whether it is switched on.
+    A config file that cannot leak an account is worth more than one that is
+    convenient.
+
+    It is also the only channel between the cockpit and the fetcher, in both
+    directions. The page writes `sources`; the fetcher writes `status` and reads
+    `requested_at`. **The bridge never spawns the fetcher** -- a local web server
+    that starts processes because a page asked it to is a different and much
+    larger thing than this one, and the button does not need it: FETCH NOW
+    stamps `requested_at` and the running fetcher honours it on its next tick.
+
+    Which means the cockpit has to be able to say "no fetcher is running", and
+    it can: `status.seen_at` is stamped on every check-in, so a status with no
+    recent check-in is reported as nobody listening rather than as nothing found.
+    """
+
+    #  Selectors are CONFIG, not code. Every one of these is a guess about a
+    #  page nobody here can log into, and all three sites rewrite their markup
+    #  without notice -- so they are editable in the cockpit, and a selector
+    #  that matches nothing is reported as MATCHING NOTHING rather than as an
+    #  empty conversation. Those two states look identical in a row count and
+    #  are completely different facts.
+    #  WHERE YOUR OWN HANDLE IS WRITTEN DOWN, per service. There is no OAuth
+    #  here and there is no token: the fetcher already drives a browser you
+    #  signed into, so the cheapest way to learn who you are is to ask that
+    #  browser. `who.url` is a page only YOU can see; the handle is read either
+    #  out of an element (`who.sel`) or out of the address the page LANDED on
+    #  (leave `sel` empty) -- the second is the sturdier of the two, because a
+    #  redirect to /u/<you> or /channel/<you> is a fact about the account and
+    #  not a class name somebody can rename.
+    #
+    #  `watch` is what the handle is FOR: the page the fetch then reads,
+    #  with {handle} substituted. That is the whole chain the user asked for --
+    #  connect, learn the name, point the fetch at it.
+    DEFAULTS = {
+        "sources": [
+            {"id": "x", "name": "X", "enabled": False, "url": "",
+             "every_s": 600, "handle": "",
+             "who": {"login": "https://x.com/i/flow/login",
+                     "url": "https://x.com/home",
+                     "sel": "[data-testid=SideNav_AccountSwitcher_Button]",
+                     "re": "@([A-Za-z0-9_]{1,15})",
+                     "watch": "https://x.com/{handle}/with_replies"},
+             "sel": {"item": "article[data-testid=tweet]",
+                     "author": "[data-testid=User-Name]",
+                     "text": "[data-testid=tweetText]",
+                     "link": "a[href*='/status/']"}},
+            {"id": "youtube", "name": "YouTube", "enabled": False, "url": "",
+             "every_s": 600, "handle": "",
+             "who": {"login": "https://accounts.google.com/ServiceLogin?service=youtube",
+                     "url": "https://studio.youtube.com/",
+                     "sel": "",
+                     "re": "channel/(UC[A-Za-z0-9_-]+)",
+                     "watch": "https://www.youtube.com/channel/{handle}/community"},
+             "sel": {"item": "ytd-comment-thread-renderer",
+                     "author": "#author-text",
+                     "text": "#content-text",
+                     "link": "a.published-time-text"}},
+            {"id": "twitch", "name": "Twitch", "enabled": False, "url": "",
+             "every_s": 300, "handle": "",
+             "who": {"login": "https://www.twitch.tv/login",
+                     "url": "https://dashboard.twitch.tv/",
+                     "sel": "",
+                     "re": "/u/([A-Za-z0-9_]+)",
+                     "watch": "https://www.twitch.tv/popout/{handle}/chat"},
+             "sel": {"item": "[data-a-target=chat-line-message]",
+                     "author": "[data-a-target=chat-message-username]",
+                     "text": "[data-a-target=chat-message-body]",
+                     "link": ""}},
+        ],
+        "profile": str(Path.home() / ".cache" / "ravio-social-profile"),
+        # THE PORT OF A CHROME YOU STARTED YOURSELF, if you have one. This is
+        # the answer to "I am using Chrome and that is where I am logged into
+        # everything": a fresh automation profile is a browser nobody has ever
+        # signed into, so it can only ever report signed out. Set this and the
+        # fetcher attaches to YOUR browser over CDP -- every login already
+        # there, nothing copied, no second Chrome fighting for the profile
+        # directory's lock.
+        #
+        # It is a port and not a profile name on purpose. Pointing an
+        # automation Chrome at a live profile DIRECTORY means two browsers on
+        # one profile and, if the builds differ, a version-downgrade prompt on
+        # the profile that holds all the logins. CDP touches none of that.
+        "cdp": None,
+        "requested_at": None,
+        # Which source the cockpit asked to CONNECT, if any. Same shape as
+        # `requested_at` and for the same reason: the bridge asks, the fetcher
+        # acts, and nothing here starts a process.
+        "connect": None,
+        # And which one it asked to open a SIGN-IN page for. A separate field
+        # rather than a mode on `connect`, because the two do opposite things:
+        # connect READS the page and reports, sign-in opens it and gets out of
+        # the way so a human can type into it. Collapsing them would be one
+        # request that sometimes reports a handle and sometimes must not touch
+        # the window at all.
+        "signin": None,
+        # WHEN A FETCHER LAST SAID IT WAS STILL THERE -- which is NOT the same
+        # question as when a source was last read. A `--once` pass checks in and
+        # exits, so treating any recent check-in as "a fetcher is running" would
+        # answer yes for a process that finished two minutes ago and answer it
+        # confidently. Only the loop stamps this.
+        "daemon_at": None,
+        "status": {},
+    }
+
+    KEEP_SRC = ("id", "name", "enabled", "url", "every_s", "sel", "handle",
+                "who")
+    KEEP_STATUS = ("at", "matched", "added", "skipped", "error", "note")
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.data = json.loads(json.dumps(self.DEFAULTS))
+        if self.path.exists():
+            try:
+                saved = json.loads(self.path.read_text() or "{}")
+            except ValueError:
+                saved = {}
+            if isinstance(saved, dict):
+                self._merge(saved)
+
+    def _merge(self, saved):
+        # BY ID, never by index. A saved file written before a platform was
+        # added would otherwise shift every selector onto the wrong service --
+        # and silently, because the shapes are identical.
+        by_id = {s["id"]: s for s in self.data["sources"]}
+        for row in saved.get("sources") or []:
+            if not isinstance(row, dict):
+                continue
+            cur = by_id.get(row.get("id"))
+            if not cur:
+                continue
+            for k in self.KEEP_SRC:
+                if k in ("sel", "who") and isinstance(row.get(k), dict):
+                    cur[k].update({a: str(b) for a, b in row[k].items()
+                                   if a in cur[k]})
+                elif k in row and k not in ("id", "sel", "who"):
+                    cur[k] = row[k]
+        if saved.get("profile"):
+            self.data["profile"] = str(saved["profile"])[:200]
+        if "cdp" in saved:
+            try:
+                port = int(saved["cdp"] or 0)
+                self.data["cdp"] = port if 1 <= port <= 65535 else None
+            except (TypeError, ValueError):
+                self.data["cdp"] = None
+        if isinstance(saved.get("status"), dict):
+            self.data["status"] = saved["status"]
+        self.data["requested_at"] = saved.get("requested_at")
+        self.data["daemon_at"] = saved.get("daemon_at")
+        self.data["connect"] = saved.get("connect")
+        self.data["signin"] = saved.get("signin")
+
+    def _write(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2))
+        tmp.replace(self.path)
+
+    def read(self):
+        with self.lock:
+            return json.loads(json.dumps(self.data))
+
+    def save(self, body):
+        with self.lock:
+            # ONLY THE KEYS THE CALLER ACTUALLY SENT. `body.get("cdp")` is
+            # None both for "clear it" and for "this client has never heard of
+            # it", and _merge cannot tell those apart -- so a save from any
+            # older page, or from curl, would silently erase the port and the
+            # fetcher would quietly go back to a profile nobody is signed into.
+            patch = {"sources": body.get("sources") or [],
+                     "profile": body.get("profile"),
+                     "status": self.data["status"],
+                     "daemon_at": self.data["daemon_at"],
+                     "connect": self.data["connect"],
+                     "signin": self.data["signin"],
+                     "requested_at": self.data["requested_at"]}
+            if "cdp" in body:
+                patch["cdp"] = body["cdp"]
+            self._merge(patch)
+            self._write()
+            return json.loads(json.dumps(self.data))
+
+    def heartbeat(self):
+        """A running fetcher saying it is still there.
+
+        SEPARATE FROM A CHECK-IN, and it has to be: the loop only reads a source
+        when that source is due, so a fetcher watching three sources on ten
+        minute intervals reports nothing for most of its life. Inferring
+        liveness from the newest check-in would call that dead, and would call a
+        `--once` pass that exited two minutes ago alive -- wrong in both
+        directions, which is the worst kind of instrument.
+        """
+        with self.lock:
+            self.data["daemon_at"] = time.time()
+            self._write()
+            return self.data["daemon_at"]
+
+    def connect(self, sid):
+        """The cockpit asking "go and find out who I am on this service"."""
+        with self.lock:
+            if not any(x["id"] == sid for x in self.data["sources"]):
+                return None
+            self.data["connect"] = {"id": sid, "at": time.time()}
+            self._write()
+            return self.data["connect"]
+
+    def signin(self, sid):
+        """The cockpit asking for the service's login page, in the fetcher's
+        own profile. Nothing is read and nothing is stored; the point is to get
+        a window in front of the operator that belongs to the right browser."""
+        with self.lock:
+            src = next((x for x in self.data["sources"] if x["id"] == sid), None)
+            if not src:
+                return None
+            self.data["signin"] = {"id": sid, "at": time.time()}
+            self._write()
+            return self.data["signin"]
+
+    def signed(self, sid):
+        with self.lock:
+            self.data["signin"] = None
+            self._write()
+
+    def connected(self, sid, handle, url=None):
+        """The fetcher answering. Clears the request either way.
+
+        A FAILED CONNECT MUST CLEAR IT TOO, or the request sits in the file and
+        every tick of the loop re-runs a lookup that has already been shown not
+        to work -- a browser opening the same page over and over for the life of
+        the process, which is the shape of a bug nobody notices until they see
+        the window.
+        """
+        with self.lock:
+            self.data["connect"] = None
+            for src in self.data["sources"]:
+                if src["id"] != sid:
+                    continue
+                if handle:
+                    src["handle"] = handle
+                    # The URL is the POINT of knowing the handle, so connecting
+                    # sets it. It stays editable: `watch` is a template and a
+                    # sensible default, not a claim about what you want read.
+                    if url:
+                        src["url"] = url
+                self._write()
+                return src
+            self._write()
+            return None
+
+    def request(self):
+        with self.lock:
+            self.data["requested_at"] = time.time()
+            self._write()
+            return self.data["requested_at"]
+
+    def check_in(self, sid, row):
+        """The fetcher reporting on one source. Clears `requested_at`."""
+        with self.lock:
+            out = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                   "seen_at": time.time()}
+            for k in self.KEEP_STATUS:
+                if k in row:
+                    out[k] = row[k]
+            self.data["status"][sid] = out
+            self.data["requested_at"] = None
+            self._write()
+            return out
+
+
 class Bridge:
     def __init__(self, amp_home, port, span=64):
         self.amp = Amp(amp_home)
         self.journal = Journal(HERE / ".ravio" / "journal.db")
         self.soak = SoakLog(HERE / ".ravio" / "soak.jsonl")
+        self.wall = Wall(HERE / ".ravio" / "wall.jsonl")
+        self.social = Social(HERE / ".ravio" / "social.json")
         self.world = World(self.amp, self.journal)
         self.narrator = narrator.Narrator()
         self.port = port
@@ -1519,6 +1877,20 @@ def make_handler(bridge):
                     or path.startswith("/reports/"):
                 return self._proxy(self.path)
 
+            if path == "/social.json":
+                return self._send(200, json.dumps(bridge.social.read()),
+                                  "application/json")
+
+            if path == "/wall.json":
+                q = urllib.parse.parse_qs(
+                    self.path.split("?")[1] if "?" in self.path else "")
+                try:
+                    limit = max(1, min(500, int((q.get("limit") or [120])[0])))
+                except ValueError:
+                    limit = 120
+                return self._send(200, json.dumps(
+                    {"posts": bridge.wall.latest(limit)}), "application/json")
+
             if path == "/controls.json":
                 # an explicit ?lane= wins: the pilot may be reading a lane the
                 # console is not currently running
@@ -1798,6 +2170,179 @@ def make_handler(bridge):
                     return self._send(503, json.dumps(
                         {"ok": False, "why": ctype}), "application/json")
                 return self._send(200, audio, ctype)
+            # THE WALL. Two routes and they are deliberately not the same one.
+            #
+            # /wall is the cockpit speaking: it writes ONE row, origin `ravio`,
+            # and it records which platforms were asked for as `to`. It does NOT
+            # post to any of them. Nothing on this machine holds a session for X
+            # or YouTube, and a route that answered "posted" for a send it never
+            # made would be the plainest possible violation of invariant 1 --
+            # a state the viewer cannot read off anything that actually
+            # happened. The fetcher picks the queue up and reports back.
+            if self.path.split("?")[0] == "/wall":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                text = (body.get("text") or "").strip()
+                if not text:
+                    return self._send(400, json.dumps(
+                        {"ok": False, "error": "empty"}), "application/json")
+                if len(text) > 4000:
+                    return self._send(413, json.dumps(
+                        {"ok": False, "error": "too long"}), "application/json")
+                to = [t for t in (body.get("to") or ["ravio"])
+                      if t in ("ravio", "x", "youtube", "twitch")]
+                row = bridge.wall.add({
+                    "origin": "ravio", "author": "cockpit",
+                    "text": text, "kind": "post", "to": to,
+                })
+                return self._send(200, json.dumps(
+                    {"ok": True, "post": row, "queued": to}), "application/json")
+
+            # /wall/ingest is the FETCHER speaking -- the browser that has the
+            # sessions, reading each platform's own page and handing back what
+            # it saw. Rows arrive with an origin and an id and are deduplicated
+            # on the pair, because a browser has no cursor: every pass re-reads
+            # the same visible comments and would otherwise append the
+            # conversation again each cycle.
+            #
+            # An id is REQUIRED and never minted here. A row that cannot be
+            # deduplicated is worse than a row that is dropped: it comes back
+            # every twenty seconds forever, and the wall stops being a record.
+            if self.path.split("?")[0] == "/wall/ingest":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                rows = body.get("rows")
+                if not isinstance(rows, list):
+                    return self._send(400, json.dumps(
+                        {"ok": False, "error": "rows must be a list"}),
+                        "application/json")
+                added, skipped = 0, 0
+                for row in rows[:500]:
+                    if not isinstance(row, dict) or not row.get("id") \
+                            or not row.get("origin"):
+                        skipped += 1
+                        continue
+                    if bridge.wall.add(row):
+                        added += 1
+                    else:
+                        skipped += 1
+                return self._send(200, json.dumps(
+                    {"ok": True, "added": added, "skipped": skipped}),
+                    "application/json")
+
+            # ---- the accounts, and the fetcher's side of the conversation --
+            # /social saves what the cockpit configured. It refuses nothing and
+            # validates by MERGING BY ID against the defaults, so an unknown key
+            # or an unknown platform is dropped rather than stored.
+            if self.path.split("?")[0] == "/social":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                if not isinstance(body, dict):
+                    return self._send(400, b"not an object", "text/plain")
+                return self._send(200, json.dumps(
+                    {"ok": True, "social": bridge.social.save(body)}),
+                    "application/json")
+
+            # FETCH NOW. It stamps a request; it does not start anything. See
+            # Social's docstring -- a local web server that spawns processes
+            # because a page asked it to is a much larger thing than this one,
+            # and the cockpit can tell you honestly whether anyone is listening.
+            if self.path.split("?")[0] == "/social/fetch":
+                return self._send(200, json.dumps(
+                    {"ok": True, "requested_at": bridge.social.request()}),
+                    "application/json")
+
+            # The fetcher checking in on one source. This is the route that
+            # makes "the selector matched nothing" a different answer from
+            # "nobody said anything" -- `matched` is counted before dedup, so a
+            # page that rendered 40 comments and added 0 is visibly not the same
+            # as a selector that found 0 elements.
+            # CONNECT. The cockpit asks; the fetcher goes and looks. Same
+            # shape as FETCH NOW and for the same reason -- nothing here starts
+            # a process, so the cockpit has to be able to say when nobody is
+            # listening, and it can (see daemon_at).
+            if self.path.split("?")[0] == "/social/connect":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                got = bridge.social.connect(str(body.get("id") or ""))
+                if not got:
+                    return self._send(404, json.dumps(
+                        {"ok": False, "error": "no such source"}),
+                        "application/json")
+                return self._send(200, json.dumps(
+                    {"ok": True, "connect": got}), "application/json")
+
+            # The fetcher answering a connect. `handle` empty means it looked
+            # and could not tell -- which still clears the request, so a lookup
+            # that does not work is not retried forever.
+            if self.path.split("?")[0] == "/social/connected":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                src = bridge.social.connected(
+                    str(body.get("id") or ""),
+                    str(body.get("handle") or "")[:120],
+                    str(body.get("url") or "")[:500])
+                return self._send(200, json.dumps(
+                    {"ok": True, "source": src}), "application/json")
+
+            if self.path.split("?")[0] == "/social/signin":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                got = bridge.social.signin(str(body.get("id") or ""))
+                if not got:
+                    return self._send(404, json.dumps(
+                        {"ok": False, "error": "no such source"}),
+                        "application/json")
+                return self._send(200, json.dumps(
+                    {"ok": True, "signin": got}), "application/json")
+
+            if self.path.split("?")[0] == "/social/signed":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                bridge.social.signed(str(body.get("id") or ""))
+                return self._send(200, json.dumps({"ok": True}),
+                                  "application/json")
+
+            if self.path.split("?")[0] == "/social/heartbeat":
+                return self._send(200, json.dumps(
+                    {"ok": True, "daemon_at": bridge.social.heartbeat()}),
+                    "application/json")
+
+            if self.path.split("?")[0] == "/social/status":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    return self._send(400, b"bad body", "text/plain")
+                sid = str(body.get("id") or "")
+                if not sid:
+                    return self._send(400, json.dumps(
+                        {"ok": False, "error": "no id"}), "application/json")
+                return self._send(200, json.dumps(
+                    {"ok": True, "status": bridge.social.check_in(sid, body)}),
+                    "application/json")
+
             # Telemetry about the RENDERER, not a control. Nothing here reaches
             # amp, and a malformed or hostile sample can at worst write a line
             # of its own keys to a local file the report tool reads.

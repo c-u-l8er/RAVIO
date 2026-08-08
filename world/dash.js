@@ -21,6 +21,30 @@ export function rr(c, x, y, w, h, r) {
   c.beginPath(); rrPath(c, x, y, w, h, r);
 }
 
+// A palette colour at an alpha. Every translucent amber in this file used to be
+// an `rgba(...)` literal, which is a colour the theme can never reach -- and a
+// tube rack that stayed factory-amber inside an ION cockpit is the one surface
+// that makes the whole repaint read as broken rather than as a choice. Reads
+// its argument at CALL time, so a theme change takes on the next frame with
+// nothing to invalidate.
+export function tint(hex, a) {
+  const h = String(hex).replace('#', '');
+  const n = parseInt(h.length === 3
+    ? h.split('').map(ch => ch + ch).join('') : h, 16);
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ','
+       + (n & 255) + ',' + a + ')';
+}
+
+// Toward white, for the parts of a lit filament that are hotter than the paint.
+function lift(hex, k) {
+  const h = String(hex).replace('#', '');
+  const n = parseInt(h.length === 3
+    ? h.split('').map(ch => ch + ch).join('') : h, 16);
+  const up = v => Math.round(v + (255 - v) * k);
+  return 'rgb(' + up((n >> 16) & 255) + ',' + up((n >> 8) & 255) + ','
+       + up(n & 255) + ')';
+}
+
 // The same outline WITHOUT beginPath, so it can be a second subpath of one
 // path -- which is what cutting a hole out of a clip region needs.
 function rrPath(c, x, y, w, h, r) {
@@ -89,22 +113,263 @@ export function gauge(c, cx, cy, rad, val, label) {
   c.textAlign = 'center'; c.fillText(label, cx, cy + rad * 0.62);
 }
 
-export function wheel(c, cx, cy, rad, angle) {
-  c.save(); c.translate(cx, cy); c.rotate(angle);
-  c.beginPath(); c.arc(0, 0, rad, 0, Math.PI * 2);
-  c.lineWidth = 30; c.strokeStyle = '#0c0d12'; c.stroke();
-  c.lineWidth = 7; c.strokeStyle = P.rim; c.stroke();
-  for (const sp of [-Math.PI / 2, Math.PI / 6, Math.PI - Math.PI / 6]) {
-    c.save(); c.rotate(sp);
-    c.beginPath(); c.moveTo(0, 0); c.lineTo(0, rad - 16);
-    c.lineWidth = 24; c.strokeStyle = '#0c0d12'; c.stroke();
-    c.lineWidth = 9; c.strokeStyle = P.rim; c.stroke();
-    c.restore();
+// --- the yoke ---------------------------------------------------------------
+// A hand controller with two rectangular grips, drawn as SOLID GEOMETRY rather
+// than as strokes with a highlight painted on: every face is projected through
+// one transform, so the depth answers to the controls instead of being a
+// picture of depth that stays put while the thing under it moves.
+//
+// Yoke space is x right, y down, z toward the eye -- the same handedness as the
+// rest of this file. Roll turns the face in its own plane (the shaft points at
+// you); pitch tilts the whole column about the horizontal, so pulling back
+// brings the top toward you and foreshortens the face. Roll first, then pitch:
+// a rolled yoke pitches about the cockpit's horizontal, not about its own
+// rotated axis, because the column is bolted to the console and not to you.
+function yokeProject(roll, pitch, persp) {
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  return (x, y, z) => {
+    const rx = x * cr - y * sr, ry = x * sr + y * cr;
+    const py = ry * cp + z * sp;
+    const pz = -ry * sp + z * cp;
+    const k = persp / (persp - pz);
+    return [rx * k, py * k, pz];
+  };
+}
+
+// Outlines as POINT LISTS, because a projected rounded rect is not a rounded
+// rect and arcTo would quietly straighten the near corners -- the same reason
+// rrTurned samples the mirror housings.
+function rrPoints(x, y, w, h, r, seg = 3) {
+  const pts = [];
+  const corner = (ax, ay, a0) => {
+    for (let i = 0; i <= seg; i++) {
+      const a = a0 + (Math.PI / 2) * (i / seg);
+      pts.push([ax + Math.cos(a) * r, ay + Math.sin(a) * r]);
+    }
+  };
+  corner(x + w - r, y + r, -Math.PI / 2);
+  corner(x + w - r, y + h - r, 0);
+  corner(x + r, y + h - r, Math.PI / 2);
+  corner(x + r, y + r, Math.PI);
+  return pts;
+}
+
+function ringPoints(r, n = 20) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    pts.push([Math.cos(a) * r, Math.sin(a) * r]);
   }
-  c.beginPath(); c.arc(0, 0, rad * 0.3, 0, Math.PI * 2);
-  c.fillStyle = '#0a0b10'; c.fill();
-  c.lineWidth = 3; c.strokeStyle = P.accent; c.stroke();
+  return pts;
+}
+
+// THE RIM IS ONE PIECE, and that is the whole difference between a yoke and two
+// posts with a bar through them: a squared-off ring with the top centre missing,
+// so the sides sweep up into tips and carry on round the bottom as one band.
+// Drawn as a single closed outline -- centreline out to the outer edge, round
+// the far tip, back along the inner edge, round the near tip -- which keeps it a
+// simple polygon that `slab` can extrude without needing a hole.
+//
+// The centreline is an AUTHORED PROFILE, not a formula. A superellipse was the
+// obvious reach and it is wrong in a way worth recording: its widest point is a
+// corner, so cutting the top out leaves two tips that point SIDEWAYS and read as
+// hooks. On the reference the grips rise and turn back INWARD, so the tips are
+// inboard of the widest point and point up at you. No closed form does that;
+// half of one side is written down and mirrored.
+//
+// Units are fractions of `rad`, x right and y down, running from the top-left
+// tip round the bottom to the centre.
+export const RIM_HALF = [
+  [-0.44, -0.70], [-0.78, -0.50], [-0.95, -0.16], [-0.97, 0.20],
+  [-0.80, 0.52], [-0.46, 0.72], [0.00, 0.78],
+];
+
+// Catmull-Rom through the profile: it passes THROUGH its control points, which
+// is what makes a hand-placed outline editable -- a Bezier would need the points
+// moved to somewhere the curve is not, and the next person to nudge the shape
+// would be editing tangents instead of the rim.
+function spline(pts, per) {
+  const P = i => pts[Math.max(0, Math.min(pts.length - 1, i))];
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [a, b, c2, d] = [P(i - 1), P(i), P(i + 1), P(i + 2)];
+    for (let k = 0; k < per; k++) {
+      const t = k / per, t2 = t * t, t3 = t2 * t;
+      out.push([0, 1].map(j => 0.5 * (2 * b[j] + (-a[j] + c2[j]) * t
+        + (2 * a[j] - 5 * b[j] + 4 * c2[j] - d[j]) * t2
+        + (-a[j] + 3 * b[j] - 3 * c2[j] + d[j]) * t3)));
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+// Thickness follows the hand: widest out at nine and three where you hold it,
+// narrowing across the bottom and into the tips. Keyed to |x| rather than to the
+// angle, so it stays right however the profile above is nudged.
+function rimPoints(rad) {
+  const wSide = rad * 0.125, wBot = rad * 0.072, S = rad * 0.87;
+  const full = RIM_HALF.concat(
+    RIM_HALF.slice(0, -1).reverse().map(([x, y]) => [-x, y]));
+  const line = spline(full, 4);
+  const n = line.length - 1;
+  const mid = line.map(([x, y]) => [x * S, y * S]);
+  const half = line.map(([x]) => wBot + (wSide - wBot) * Math.min(1, Math.abs(x)));
+  // Outward normal from the neighbours rather than from calculus: the shape is
+  // sampled anyway, and a numeric normal cannot disagree with the points it is
+  // taken between.
+  const nrm = mid.map((_, i) => {
+    const p0 = mid[Math.max(0, i - 1)], p1 = mid[Math.min(n, i + 1)];
+    const dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+    const L = Math.hypot(dx, dy) || 1;
+    return [dy / L, -dx / L];
+  });
+  const off = (i, s) => [mid[i][0] + nrm[i][0] * half[i] * s,
+                         mid[i][1] + nrm[i][1] * half[i] * s];
+  // A round cap at each tip. Square-ended, the grips finish on a hard edge and
+  // the yoke reads as cut off rather than as something moulded.
+  const cap = (i, from, to) => {
+    const out = [];
+    const a0 = Math.atan2(from[1] - mid[i][1], from[0] - mid[i][0]);
+    const a1 = Math.atan2(to[1] - mid[i][1], to[0] - mid[i][0]);
+    let d = a1 - a0;
+    while (d <= -Math.PI) d += Math.PI * 2;
+    while (d > Math.PI) d -= Math.PI * 2;
+    for (let k = 1; k < 4; k++) {
+      const ang = a0 + d * (k / 4);
+      out.push([mid[i][0] + Math.cos(ang) * half[i],
+                mid[i][1] + Math.sin(ang) * half[i]]);
+    }
+    return out;
+  };
+  const outer = mid.map((_, i) => off(i, 1));
+  const inner = mid.map((_, i) => off(i, -1));
+  return outer
+    .concat(cap(n, outer[n], inner[n]))
+    .concat(inner.slice().reverse())
+    .concat(cap(0, inner[0], outer[0]));
+}
+
+// One slab: back face, then the wall around its edge, then the front face. The
+// wall is what makes it a solid -- an offset drop-shadow gives the same first
+// impression and then disagrees with the light the moment anything turns.
+//
+// Each wall segment is shaded by where it FACES on screen, which costs one dot
+// product per edge and means the lit side follows the roll instead of being
+// painted on the side that happened to be up when it was authored.
+const LIGHT = [-0.55, -0.835];              // up and to the left
+function slab(c, pts, project, t, face, rim) {
+  const back = pts.map(([x, y]) => project(x, y, 0));
+  const front = pts.map(([x, y]) => project(x, y, t));
+  c.beginPath();
+  back.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+  c.closePath(); c.fillStyle = '#04050a'; c.fill();
+  // BANDED, not one fill per edge. The rim is a hundred-odd segments and a
+  // fill() each cost 14ms a frame -- measured, p50 26 -> 40 on the same scene.
+  // The shade is quantised into a few steps and every quad at a step goes into
+  // ONE path as its own subpath, so the whole wall is a handful of fills. At 7
+  // steps the banding is invisible against a matte surface this dark; the
+  // saving is not.
+  const BANDS = 7;
+  const bucket = Array.from({ length: BANDS }, () => []);
+  for (let i = 0; i < pts.length; i++) {
+    const j = (i + 1) % pts.length;
+    const ex = back[j][0] - back[i][0], ey = back[j][1] - back[i][1];
+    const len = Math.hypot(ex, ey) || 1;
+    // Outward normal of this edge in screen space. The winding is clockwise in
+    // canvas coordinates, so the outward side is (ey, -ex).
+    const sh = Math.max(0, (ey / len) * LIGHT[0] + (-ex / len) * LIGHT[1]);
+    bucket[Math.min(BANDS - 1, Math.floor(sh * BANDS))].push(i);
+  }
+  for (let b = 0; b < BANDS; b++) {
+    if (!bucket[b].length) continue;
+    const m = 0.18 + 0.82 * ((b + 0.5) / BANDS);
+    c.beginPath();
+    for (const i of bucket[b]) {
+      const j = (i + 1) % pts.length;
+      c.moveTo(back[i][0], back[i][1]); c.lineTo(back[j][0], back[j][1]);
+      c.lineTo(front[j][0], front[j][1]); c.lineTo(front[i][0], front[i][1]);
+      c.closePath();
+    }
+    c.fillStyle = 'rgb(' + Math.round(9 + 96 * m) + ',' + Math.round(10 + 66 * m)
+                + ',' + Math.round(17 + 26 * m) + ')';
+    c.fill();
+  }
+  c.beginPath();
+  front.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+  c.closePath();
+  c.fillStyle = face; c.fill();
+  c.lineWidth = 2.5; c.strokeStyle = rim; c.stroke();
+}
+
+// Where the yoke is and how big, in design space. Exported because THREE things
+// read it now -- the canvas fallback below, the rect the WebGL overlay is pinned
+// to, and drawDash's call -- and three copies of a position is three chances to
+// put the mesh somewhere the dashboard is not.
+export const WHEEL = { x: 1246, y: 968, r: 160 };
+
+// The square the overlay canvas takes, in canvas px. 1.04 because the farthest
+// point of the rim under roll is ~0.99 of the radius and the bevel stands a
+// little proud of that; anything tighter clips a tip at full deflection.
+export function wheelRect(look, W, H, tvOn) {
+  const s = W / DW;
+  const ty = H - DH * s - dashLift(look, H, tvOn);
+  // Matched to yoke3d's HALF (1.17 units against a mesh reaching 1.11), so a
+  // design px is the same size in both and the yoke lands at the radius this
+  // constant promises. Tighter than the camera and the dash clips the picture;
+  // wider and the mesh shrinks inside its own square.
+  const R = WHEEL.r * 1.054;
+  return { x: (WHEEL.x - R) * s, y: ty + (WHEEL.y - R) * s,
+           w: R * 2 * s, h: R * 2 * s };
+}
+
+// STILL +-rad AT ITS WIDEST, deliberately. The gearbox gate sits in the only
+// empty column on the console, which begins where this ends at design 1438
+// (S10.4); a yoke that spread sideways to look more like a yoke would have
+// taken the one place the stick fits.
+//
+// The hub keeps the saucer, and that is not decoration: `saucer()` draws the
+// ship on c-u-l8er.link/ravio too, so this hub and that ship are one function
+// on purpose -- going outside means seeing your own horn from the outside.
+export function wheel(c, cx, cy, rad, roll, pitch) {
+  // YOU ARE LOOKING DOWN AT IT. Straight on, a slab shows no side wall at all
+  // and the whole extrusion is wasted -- the geometry is right and the picture
+  // is flat, which is the honest failure of drawing depth rather than faking
+  // it. The column stands out of the console below eye level, so its face is
+  // tilted away from you at rest and the lit top edge is visible; the control
+  // then moves either side of that pose instead of starting edge-on.
+  // Both numbers are set by what the extrusion has to SHOW, not by taste. The
+  // visible top wall is about T*sin(pitch): at 15 thick and 11 degrees that is
+  // 3 design px, two on screen, and the whole solid read as a flat outline. A
+  // yoke's rim is roughly a tenth of its span thick, which puts T near 34 here,
+  // and 22 degrees of look-down turns that into ~13 design px of lit edge.
+  const REST = 0.38;
+  roll = roll || 0; pitch = REST + (pitch || 0);
+  const T = 34;                                    // slab thickness, design px
+  const project = yokeProject(roll, pitch, rad * 4);
+  c.save(); c.translate(cx, cy);
+
+  // Rim, then the spokes it carries, then the boss over both: the order the
+  // parts are assembled in, so a spoke runs INTO the rim and BEHIND the horn.
+  slab(c, rimPoints(rad), project, T, '#101219', P.rim);
+  slab(c, rrPoints(-rad * 0.86, -rad * 0.085, rad * 1.72, rad * 0.17, rad * 0.06),
+       project, T * 0.8, '#0c0d12', P.rim);
+  slab(c, rrPoints(-rad * 0.115, 0, rad * 0.23, rad * 0.72, rad * 0.06),
+       project, T * 0.8, '#0c0d12', P.rim);
+  slab(c, ringPoints(rad * 0.3), project, T + 6, '#0a0b10', P.accent);
+
+  // The horn rides the face it is mounted on: magnified by the hub's own `k`,
+  // squashed by the pitch, turned by the roll. Screen-space order, because that
+  // is the order the projection applies them in -- roll inside the pitch.
+  const [hx, hy, hz] = project(0, 0, T + 6);
+  const k = (rad * 4) / (rad * 4 - hz);
+  c.save();
+  c.translate(hx, hy);
+  c.scale(k, k * Math.cos(pitch));
+  c.rotate(roll);
   saucer(c, rad * 0.0041);
+  c.restore();
   c.restore();
 }
 
@@ -149,13 +414,14 @@ function tube(c, x, y, w, h, v, bar, name) {
     const glow = c.createRadialGradient(x + r, fy + fh * 0.6, 1,
                                         x + r, fy + fh * 0.6, w * 1.5);
     const hot = v >= (bar ?? 1);
-    glow.addColorStop(0, hot ? 'rgba(255,214,120,0.95)' : 'rgba(232,150,70,0.85)');
-    glow.addColorStop(0.45, hot ? 'rgba(242,193,78,0.35)' : 'rgba(200,134,42,0.28)');
+    glow.addColorStop(0, hot ? tint(lift(P.accent, 0.45), 0.95)
+                             : tint(P.rim, 0.85));
+    glow.addColorStop(0.45, hot ? tint(P.accent, 0.35) : tint(P.rim, 0.28));
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = glow; c.fillRect(x - w, gy, w * 3, gh);
 
     // the element itself
-    c.strokeStyle = hot ? '#fff3cf' : '#ffb46b';
+    c.strokeStyle = hot ? lift(P.accent, 0.72) : lift(P.rim, 0.4);
     c.lineWidth = 2.4; c.beginPath();
     c.moveTo(x + r - w * 0.18, gy + gh - 8);
     c.lineTo(x + r - w * 0.18, fy);
@@ -168,16 +434,16 @@ function tube(c, x, y, w, h, v, bar, name) {
   // the bar amp set, etched on the glass
   if (typeof bar === 'number') {
     const by = gy + gh - 8 - bar * (gh - 22);
-    c.strokeStyle = 'rgba(255,90,60,0.85)'; c.lineWidth = 1.5;
+    c.strokeStyle = tint(P.warn, 0.85); c.lineWidth = 1.5;
     c.beginPath(); c.moveTo(x - 2, by); c.lineTo(x + w + 2, by); c.stroke();
   }
 
   // bakelite base + pins
   c.fillStyle = '#0b0c12';
   c.fillRect(x - 2, gy + gh, w + 4, baseH);
-  c.strokeStyle = 'rgba(200,134,42,0.5)'; c.lineWidth = 1;
+  c.strokeStyle = tint(P.rim, 0.5); c.lineWidth = 1;
   c.strokeRect(x - 2, gy + gh, w + 4, baseH);
-  c.fillStyle = 'rgba(200,134,42,0.55)';
+  c.fillStyle = tint(P.rim, 0.55);
   for (let i = 0; i < 3; i++) {
     c.fillRect(x + 3 + i * (w - 6) / 2.6, gy + gh + baseH, 2, 4);
   }
@@ -298,7 +564,7 @@ export const HOOD = { edge: 752, ctrl: 666, lw: 3 };
 // exactly where the hood does.
 export function stageRect(look, W, H) {
   const s = W / DW;
-  const ty = H - DH * s - look * (H * 0.17);
+  const ty = H - DH * s - dashLift(look, H, false);
   // A GAP ON THREE SIDES, the same one the park screen leaves. Flush to the
   // frame the reel and the camera were screens you could not see past, and the
   // road, the stars and the signs behind them are the reason this is a cockpit
@@ -355,7 +621,7 @@ export function dashReach(look, W, H, pr) {
 // the crown or the corner.
 export function hoodYAt(xClient, look, W, H, pr) {
   const s = W / DW;
-  const ty = H - DH * s - look * (H * 0.17);
+  const ty = H - DH * s - dashLift(look, H, false);
   const edge = (ty + HOOD.edge * s) / pr;
   const ctrl = (ty + HOOD.ctrl * s) / pr;
   const t = Math.max(0, Math.min(1, xClient / (W / pr)));
@@ -378,7 +644,7 @@ export function hoodYAt(xClient, look, W, H, pr) {
 // hood and would be clipped away.
 export function dashClip(look, W, H, pr) {
   const s = W / DW;
-  const ty = H - DH * s - look * (H * 0.17);
+  const ty = H - DH * s - dashLift(look, H, false);
   const w = W / pr, h = H / pr;
   // THE CROWN'S STROKE STRADDLES THIS CURVE. drawDash strokes the hood with
   // HOOD.lw centred on it, so a clip starting exactly at the curve keeps the
@@ -501,7 +767,7 @@ function drawShifter(c, st) {
                : 'rgba(255,255,255,' + (0.42 + 0.45 * hot).toFixed(3) + ')';
     c.fillText(gr.id, d.cx + 26, d.cy - 5);
     c.font = '600 10px Arial';
-    c.fillStyle = on ? 'rgba(242,193,78,0.72)'
+    c.fillStyle = on ? tint(P.accent, 0.72)
                : 'rgba(255,255,255,' + (0.22 + 0.3 * hot).toFixed(3) + ')';
     c.fillText(gr.name, d.cx + 26, d.cy + 10);
     // the SUBTITLE only under the pointer. It says what the gear is for, which
@@ -542,10 +808,17 @@ function drawShifter(c, st) {
 }
 
 // The monitor. In the original this is where the film plays. Here it is the
-// dashboard TV: a now-playing card while flying, and the TRAAVIIS controls when
-// the pilot leans in. `look` expands it toward the whole dash rather than
-// dropping a separate panel over the instruments -- leaning in to read a screen
-// is the gesture, and it keeps one surface instead of two fighting for space.
+// dashboard TV: a now-playing card while flying, and -- until the deck existed
+// -- the TRAAVIIS controls swelling to fill the windshield when the pilot
+// leaned in.
+//
+// THE SCREEN NO LONGER SWELLS. Growing it was the right answer while the
+// controls had nowhere else to live, but it cost the one fixed landmark on the
+// dash: the thing you were looking at moved and changed size every time you
+// leaned. The rows moved to #deck (the page under the dash) and the monitor
+// keeps its bezel, so leaning in now reveals a surface rather than inflating
+// one. A page you PICKED still takes the frame -- that is a choice you made,
+// not a side effect of where your eyes are.
 const DW = 1920, DH = 1080;
 const MON = { x: 352, y: 720, w: 576, h: 324 };
 
@@ -569,14 +842,16 @@ export function monRows(st) {
 //                is broken because of the mirrors" actually was. The mirrors
 //                inherited the fault; they did not cause it.
 function monRect(look, nRows, tvOn) {
+  // NO LEAN TERM WITHOUT A PAGE. `nRows` is kept in the signature because six
+  // callers pass it and the row count still sizes nothing else -- but with the
+  // control list living on the deck there is no list here to size a panel to,
+  // and `t: 0` is what tells drawMonitor to keep painting the glance card and
+  // hitTest to keep offering the small screen.
+  if (!tvOn) return { x: MON.x, y: MON.y, w: MON.w, h: MON.h, t: 0 };
   const t = Math.min(1, Math.max(0, (look - 0.05) / 0.75));
-  const rows = Math.max(1, Math.min(7, nRows || 1));
   // A selected website takes almost the whole screen: you are reading a page
-  // now, not glancing at a dash monitor. The control list keeps the smaller
-  // target, because that one is meant to be read WITH the instruments.
-  const big = tvOn
-    ? { x: 40, y: 56, w: DW - 80, h: DH - 112 }
-    : { x: 150, y: 300, w: 1620, h: Math.min(700, 130 + rows * 78) };
+  // now, not glancing at a dash monitor.
+  const big = { x: 40, y: 56, w: DW - 80, h: DH - 112 };
   return {
     x: MON.x + (big.x - MON.x) * t,
     y: MON.y + (big.y - MON.y) * t,
@@ -735,9 +1010,8 @@ function drawMonitor(c, m, st, i) {
     c.fillText(parked ? 'the shifter is beside the wheel · Esc for D'
                       : 'V · look down for controls', cx, m.y + m.h - 56);
   } else {
-    // TRAAVIIS controls, on the screen
-    const scr = st.screens || [];
-    const acts = st.actions || [];
+    // A PAGE IS ON THE TV. That is the only way to reach this branch now:
+    // monRect() returns t:0 whenever there is not one.
     // When a live page is on the TV the canvas must NOT paint over it -- the
     // iframe sits on top of this rect, and drawing rows underneath would only
     // show through at the edges.
@@ -750,66 +1024,11 @@ function drawMonitor(c, m, st, i) {
       // click anywhere beside the page now, so the instruction is gone too.
       return;
     }
-    c.textAlign = 'left';
-    c.fillStyle = P.accent; c.font = '700 22px Arial';
-    c.fillText('TRAAVIIS CONTROLS  ·  ' + String(st.lane || '—').toUpperCase()
-      + '  ·  STAGE ' + String(st.stage || '—').toUpperCase(), m.x + 28, m.y + 44);
-    if (st.firing || st.result) {
-      c.textAlign = 'right';
-      c.fillStyle = st.firing ? P.accent
-                  : /refused|failed/.test(st.result || '') ? P.warn : '#7be3a0';
-      c.font = '700 18px Arial';
-      c.fillText(st.firing ? 'SENDING · ' + st.firing : st.result,
-                 m.x + m.w - 28, m.y + 44);
-    }
-    const rows = scr.concat(acts);
-    const rowH = Math.max(44, Math.min(72, (m.h - 92) / Math.max(1, rows.length)));
-    rows.slice(0, 9).forEach((a, k) => {
-      const isScreen = k < scr.length;
-      const ry = m.y + 70 + k * rowH;
-      if (ry + rowH > m.y + m.h - 8) return;
-      const on = k === (st.sel || 0);
-      c.fillStyle = on ? 'rgba(242,193,78,0.18)'
-                : isScreen ? 'rgba(45,226,230,0.07)' : 'rgba(255,255,255,0.045)';
-      rr(c, m.x + 22, ry, m.w - 44, rowH - 10, 8); c.fill();
-      if (on) { c.strokeStyle = P.accent; c.lineWidth = 2; c.stroke(); }
-      c.fillStyle = on ? '#fff' : 'rgba(255,255,255,0.85)';
-      c.font = '700 26px Arial'; c.textAlign = 'left';
-      c.fillText((isScreen ? '\u25B6  ' : '') + (a.label || a.id || '(action)'),
-                 m.x + 42, ry + rowH * 0.52);
-      c.fillStyle = 'rgba(255,255,255,0.45)'; c.font = '600 17px Arial';
-      c.textAlign = 'right';
-      c.fillText(a.why || '', m.x + m.w - 42, ry + rowH * 0.52);
-      if (on) {
-        c.fillStyle = P.accent; c.font = '700 15px Arial'; c.textAlign = 'left';
-        c.fillText(isScreen ? 'ENTER · put on screen' : 'ENTER · run',
-                   m.x + 42, ry + rowH * 0.52 + 20);
-      }
-    });
-    // AFTER the rows, and in the slot the first action row would have taken.
-    // It was drawn at a fixed `m.y + 110` before anything else, which is inside
-    // row 0 -- so on a lane with screens and no controls the sentence was
-    // printed straight through "the code editor · amp console". It is a
-    // statement about the ACTIONS, so it belongs where the actions would be.
-    if (!acts.length) {
-      const ry = m.y + 70 + scr.length * rowH;
-      if (ry + 30 <= m.y + m.h - 8) {
-        // SAY WHICH NOTHING. This was one hard-coded sentence -- "the console
-        // is not reachable" -- printed whenever the action list was empty, for
-        // any reason. Measured with the console up and answering: amp had
-        // replied `unknown lane 'TRAAVIIS'`, and the dash reported it as the
-        // console being down. A cause nobody measured is invariant 6 in the
-        // one place a pilot goes to find out what is wrong.
-        const why = st.console === false
-          ? 'no controls — the console is not reachable'
-          : st.controlsWhy
-            ? 'no controls — ' + st.controlsWhy
-            : 'no controls published for this lane at this stage';
-        c.textAlign = 'left';
-        c.fillStyle = 'rgba(255,255,255,0.4)'; c.font = '600 22px Arial';
-        c.fillText(why, m.x + 42, ry + 30);
-      }
-    }
+    // EVERYTHING BELOW THIS USED TO BE THE CONTROL ROWS, and it is gone: the
+    // rows are DOM in #deck now. This branch is only ever reached with a page
+    // on the TV -- monRect() returns t:0 whenever there is not one -- so the
+    // rest of it could not run, and a hundred lines painting a panel this file
+    // no longer grows is a claim the code has stopped making.
   }
   c.restore();
 }
@@ -904,7 +1123,7 @@ export function parkRect(W, H, t, from) {
 
 export function tvRect(look, nRows, W, H, tvOn) {
   const s = W / DW;
-  const ty = H - DH * s - (tvOn ? 0 : look * (H * 0.17));
+  const ty = H - DH * s - dashLift(look, H, tvOn);
   const m = monRect(look, nRows, tvOn);
   return { x: m.x * s, y: ty + m.y * s, w: m.w * s, h: m.h * s };
 }
@@ -1012,7 +1231,7 @@ function rrTurned(c, x, y, w, h, r, turn) {
 // and the thing that pins the video into it read one definition.
 export function mirrorRect(side, look, W, H, tvOn) {
   const s = W / DW;
-  const ty = H - DH * s - (tvOn ? 0 : look * (H * 0.17));
+  const ty = H - DH * s - dashLift(look, H, tvOn);
   const i = MIRROR.inset;
   const x = (side === 'left' ? MIRROR.lx : MIRROR.rx) + i;
   return { x: x * s, y: ty + (MIRROR.y + i) * s,
@@ -1033,6 +1252,16 @@ export function mirrorRect(side, look, W, H, tvOn) {
 // picked by eye would need re-picking the first time MON or MIRROR moves.
 export function mirrorClear(side, look, nRows, tvOn) {
   if (tvOn) return false;
+  // AND NOT WHILE THE DECK IS UP. The mirrors are dash furniture at design
+  // y 536, so a raised dash carries them honestly up the frame -- measured at
+  // full rise, the right housing lands at client y 38, straight through the
+  // MILEPOST panel, and the left one through DISTRICT. Both of those are pinned
+  // to the WINDOW and cannot move out of the way (see pillTopY: that is the
+  // whole point of them). So the thing that moved is the thing that yields.
+  //
+  // It costs nothing to give up: you are reading a page. The camera and the
+  // reel are what is behind and beside a car that is driving.
+  if (deckRise > 0.35) return false;
   const m = monRect(look, nRows, tvOn);
   const x = side === 'left' ? MIRROR.lx : MIRROR.rx;
   // The label plate sits 19px above the housing and is part of the fitting.
@@ -1118,10 +1347,57 @@ function drawMirror(c, side, st) {
 export function dashXform(c, W, H, st) {
   const s = W / DW;
   c.save();
-  c.translate(0, H - DH * s - (st.tv ? 0 : (st.look || 0) * (H * 0.17)));
+  c.translate(0, H - DH * s - dashLift(st.look || 0, H, !!st.tv));
   c.scale(s, s);
   return s;
 }
+
+// THE DECK IS THE LIFT. The dash is anchored to the bottom, so every pixel it
+// is raised by is a pixel of empty frame underneath it -- that band was already
+// there as a by-product of the lean, and #deck is what now lives in it. Which
+// means the band's height must not be computed anywhere: it IS this number, and
+// a deck placed off a second copy would slide against the dash it hangs from.
+//
+// Two terms, deliberately separate. `look` is the PEEK -- leaning in shows you
+// there is something down there without committing the frame to it. `deck` is
+// what the wheel drives, and it is the one that makes the band a page.
+//
+// No lift at all while a page is on the TV: that state already spends the whole
+// frame on the page, and raising the dash under it would open a band nothing
+// could be read in.
+export const DECK = { peek: 0.17, rise: 0.34 };
+
+// MODULE STATE, and it is the lesser of two evils. Ten functions in this file
+// convert design coordinates to client ones, and every one of them used to
+// spell `look * (H * 0.17)` out for itself -- which was already ten copies of
+// one number and became a real fault the moment a second term joined it: the
+// dash would ride up and the mirrors, the pill, the stage, the hood clip and
+// the TV would all stay where the dash used to be. (That is precisely what the
+// first build of the deck did, visibly, in one screenshot.)
+//
+// The alternative was threading a `deck` argument through eight exported
+// signatures and every call site, where a missed one is a silently misplaced
+// rectangle rather than an error. A per-frame property of the whole transform
+// is what this is, so it is held once and read by everything, and `setDeckRise`
+// is called at the top of the frame before anything asks for geometry.
+let deckRise = 0;
+export function setDeckRise(v) {
+  deckRise = Math.max(0, Math.min(1, v || 0));
+}
+
+// THE ONE DEFINITION OF HOW FAR THE DASH IS RAISED. `look` is the peek, the
+// deck's rise is the rest, and a page on the TV suppresses both -- that state
+// already spends the whole frame on the page, and raising the dash under it
+// would open a band nothing could be read in.
+export function dashLift(look, H, tvOn) {
+  if (tvOn) return 0;
+  return (look || 0) * (H * DECK.peek) + deckRise * (H * DECK.rise);
+}
+
+// Where the band starts, in the same pixels the caller measured H in. The dash
+// design box ends at `ty + DH*s` = `H - lift`, so the deck is exactly the strip
+// below that -- no arithmetic of its own, which is the point.
+export function deckTop(look, H, tvOn) { return H - dashLift(look, H, tvOn); }
 
 // How swollen a dial is drawn. Hover grows it, and the growth has to be the
 // same number in the layer that PAINTS the dial and the hit test that decides
@@ -1225,7 +1501,20 @@ export function drawDash(c, W, H, st) {
 
   tubeRack(c, st.gauges, st.tube,
            (st.hover || {}).kind === 'tube' ? st.hover.name : null, st.hoverT || 0);
-  wheel(c, 1246, 1016, 192, st.roll || 0);
+  // RAISED AND SHRUNK TOGETHER, because it cannot be raised alone. At full roll
+  // the rim's farthest point is ~0.99 of the radius, and the tube rack's labels
+  // sit at design y 806 -- so the old 192 at y 1016 was already within 21px of
+  // them and had nowhere to go. 160 at 968 lifts it 48px and still stops at 810
+  // when hard over. Its bottom then reaches 1088 against a design space that
+  // ends at 1080: the last 8px of the bottom curve stay under the frame, which
+  // is 5 screen px and the part of a yoke you never see anyway.
+  //
+  // SKIPPED WHEN THE MESH IS UP. yoke3d.js draws the same object with real
+  // lights on its own canvas above this one; painting both would put a flat
+  // yoke behind a lit one at the same coordinates. This branch is the fallback
+  // and has to stay: a second WebGL context is a thing that can fail to be
+  // granted, and a dashboard with no wheel at all is worse than a flat one.
+  if (!st.yoke3d) wheel(c, WHEEL.x, WHEEL.y, WHEEL.r, st.roll || 0, st.pitch || 0);
   // BEFORE the monitor: console furniture mounted beside the column, so it sits
   // on the dash face and under anything that grows over the dash face. What
   // changed is that it is no longer CULLED when the panel reaches it -- it is
@@ -1249,7 +1538,11 @@ export function drawDash(c, W, H, st) {
   // its lid showing. There is no flight to report while you are reading a web
   // page anyway; this is the same call as hiding the HUD panels and the voice
   // controls, which the same page already displaces.
-  if (!st.tv && (st.gear || 'D') === 'D') {
+  //
+  // NOT WITH THE DECK UP, for the same reason as both of those: the pill is
+  // pinned to the top of the window and the risen dash brings the mirrors and
+  // the tube rack up through it. Same call, third state.
+  if (!st.tv && (st.gear || 'D') === 'D' && deckRise <= 0.35) {
   const pillW = PILL.w, pillH = PILL.h, pillX = PILL.x;
   // Pinned to the window's top rather than the design space's -- see pillTopY.
   const pillY = pillTopY(look, W, H);
@@ -1292,7 +1585,7 @@ export function drawDash(c, W, H, st) {
   if (st.morph) {
     const s2 = W / DW;
     c.save();
-    c.translate(0, H - DH * s2 - (st.tv ? 0 : look * (H * 0.17)));
+    c.translate(0, H - DH * s2 - dashLift(look, H, !!st.tv));
     c.scale(s2, s2);
     drawMorph(c, st.morph, st.morphT || 0);
     c.restore();
@@ -1337,14 +1630,14 @@ export const PILL = { w: 520, h: 92, x: DW / 2 - 260, y: 40 };
 // PILL.y when ty is 0, which is the case the layout was authored at.
 export function pillTopY(look, W, H) {
   const s = W / DW;
-  const ty = H - DH * s - look * (H * 0.17);
+  const ty = H - DH * s - dashLift(look, H, false);
   return PILL.y - ty / s;
 }
 
 export function pillRect(look, W, H, tvOn) {
   if (tvOn) return null;
   const s = W / DW;
-  const ty = H - DH * s - look * (H * 0.17);
+  const ty = H - DH * s - dashLift(look, H, false);
   // Read through pillTopY so the rect and the painting cannot disagree about
   // where the pill is; it reduces to PILL.y * s, and writing THAT here instead
   // would be the second copy of a rule that has already moved once.
@@ -1415,8 +1708,11 @@ export function drawMorph(c, m, t) {
 export function hitTest(px, py, W, H, st) {
   const look = st.look || 0;
   const s = W / DW;
-  const lift = st.tv ? 0 : look * (H * 0.17);
-  const ty = H - DH * s - lift;
+  // THE SAME LIFT dashXform APPLIES. This used to spell `look * (H * 0.17)` out
+  // again, which was already one copy too many and became a real fault the
+  // moment the deck added a second term: the dash would ride up and every hit
+  // region would stay where the dash used to be.
+  const ty = H - DH * s - dashLift(look, H, !!st.tv);
   // back into design space
   const x = px / s, y = (py - ty) / s;
 
@@ -1465,18 +1761,11 @@ export function hitTest(px, py, W, H, st) {
     }
   }
 
-  // control rows, only while leaning in and only when no page is on the TV
-  if (look > 0.35 && !st.tv) {
-    const rows = (st.screens || []).concat(st.actions || []);
-    const m = monRect(look, monRows(st), false);
-    const rowH = Math.max(44, Math.min(72, (m.h - 92) / Math.max(1, rows.length)));
-    for (let k = 0; k < Math.min(9, rows.length); k++) {
-      const ry = m.y + 70 + k * rowH;
-      if (ry + rowH > m.y + m.h) break;
-      if (x >= m.x + 22 && x <= m.x + m.w - 22 && y >= ry && y <= ry + rowH - 10)
-        return { kind: 'row', index: k };
-    }
-  }
+  // THE CONTROL ROWS ARE GONE FROM HERE. They were a hit region on the canvas
+  // matching rows drawMonitor painted into the swollen panel; both are now DOM
+  // in #deck, which takes its own clicks. A `row` kind returned from here would
+  // be a region nothing draws -- an invisible control, which is the worse half
+  // of the pair of faults the shifter's `buried` test exists to prevent.
 
   // The two round gauges. EVIDENCE was drawn at 176,892 r122 and had no hit
   // region at all -- the most loaded number on the dash and nothing happened

@@ -3,6 +3,22 @@
 <title>RAVIO — the sky road</title>
 <link rel="icon" href="assets/ravio_logo_cool.svg">
 <style>
+  /* THE SHIP'S PAINT, in one place. Every amber and every cyan in this
+     stylesheet used to be a literal, which meant "change the theme of the ship"
+     was a hundred and thirty edits and therefore not a thing anyone could do at
+     runtime. They are four variables now, set by applyTheme() alongside dash.js's
+     `P` -- the canvas half of the same palette -- so one choice repaints the DOM
+     chrome and the painted instruments together instead of leaving the HUD amber
+     around a cool console.
+
+     The translucent tints went to color-mix rather than to four more variables:
+     `rgba()` cannot take a variable for its channels, and a --acc-45 for every
+     alpha in the file would be the literals back again under longer names.
+
+     Deliberately NOT themed: KIND_COLOR down in the tape strip. Those six are a
+     legend -- quiet / state / board / note / direction / act -- and a legend
+     whose colours move with the paint has stopped being a legend. */
+  :root { --acc:#F2C14E; --cool:#2DE2E6; --rim:#C8862A; --warn:#FF5A3C; }
   html,body { margin:0; height:100%; background:#03040a; overflow:hidden;
               font-family:"Arial Black",Arial,Helvetica,sans-serif; color:#f3ead4;
               user-select:none; }
@@ -21,6 +37,15 @@
      failure the tab picker had when it was bound to a styling class. */
   #dialcv { position:fixed; inset:0; width:100%; height:100%;
             display:block; pointer-events:none; z-index:7; }
+  /* The yoke's own WebGL surface, pinned to the square the dash reserves for
+     the wheel rather than to the whole frame -- a full-viewport second context
+     would clear a million transparent pixels a frame to draw one small object.
+
+     Same z-index and pointer rules as the dial layer: above the dash canvas so
+     the mesh is not buried in the panel it belongs to, and taking no events,
+     because #dashcv resolves every click on the console in design space. */
+  #yokecv { position:fixed; display:block; pointer-events:none; z-index:7; }
+  #yokecv[hidden] { display:none; }
   /* The dashboard is a SCREEN-SPACE overlay, not a 3D surface, so a real
      iframe can sit exactly on the monitor rect. None of the usual
      problems apply: nothing in the scene has to occlude it. */
@@ -66,18 +91,18 @@
             border-radius:0 0 6px 6px; opacity:0; transition:opacity .16s; }
   .mirctl.show, .mirror:hover + .mirctl, .mirctl:hover { opacity:1; }
   .mirctl button { cursor:pointer; border-radius:4px; padding:2px 6px;
-            border:1px solid rgba(45,226,230,.45); background:rgba(6,9,20,.9);
-            color:#2DE2E6; font:700 9px Arial; letter-spacing:.1em; }
-  .mirctl button:hover { background:rgba(45,226,230,.2); }
+            border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); background:rgba(6,9,20,.9);
+            color:var(--cool); font:700 9px Arial; letter-spacing:.1em; }
+  .mirctl button:hover { background:color-mix(in srgb, var(--cool) 20%, transparent); }
   .mirctl button.on { border-color:#FF5DA2; color:#FF5DA2; }
   /* Sound is chosen but the browser has not allowed it yet. Amber and pulsing
      rather than lit: this is a pending state, and showing it the same as `on`
      would report the preference as though it were the sound. */
-  .mirctl button.armed { border-color:#F2C14E; color:#F2C14E;
+  .mirctl button.armed { border-color:var(--acc); color:var(--acc);
                          animation:armpulse 1.4s ease-in-out infinite; }
   /* Its own keyframe: `pulse` tints PINK, which is the mic's recording colour,
      and borrowing it would have two unrelated controls saying the same thing. */
-  @keyframes armpulse { 50% { background:rgba(242,193,78,.22); } }
+  @keyframes armpulse { 50% { background:color-mix(in srgb, var(--acc) 22%, transparent); } }
   .mirctl .now { flex:1 1 auto; overflow:hidden; text-overflow:ellipsis;
             white-space:nowrap; color:#9aa2bd; font-weight:600;
             letter-spacing:.02em; text-transform:none; }
@@ -86,14 +111,14 @@
      the stalk and the hood. Placed by placeMirrors() with the same rect
      everything else in the housing is placed with. */
   #vidchan { position:fixed; z-index:11; pointer-events:auto;
-             background:rgba(4,7,16,.97); border:1px solid rgba(242,193,78,.45);
+             background:rgba(4,7,16,.97); border:1px solid color-mix(in srgb, var(--acc) 45%, transparent);
              border-radius:7px; padding:4px; box-shadow:0 12px 34px rgba(0,0,0,.7); }
   #vidchan[hidden] { display:none; }
   #vidchan .ch { display:flex; justify-content:space-between; gap:10px;
              align-items:baseline; padding:5px 8px; border-radius:5px;
              cursor:pointer; font:700 11px Arial; color:#e8e2d0; }
-  #vidchan .ch:hover { background:rgba(242,193,78,.16); }
-  #vidchan .ch.on { background:rgba(242,193,78,.26); color:#fff; }
+  #vidchan .ch:hover { background:color-mix(in srgb, var(--acc) 16%, transparent); }
+  #vidchan .ch.on { background:color-mix(in srgb, var(--acc) 26%, transparent); color:#fff; }
   #vidchan .ch b { font-weight:700; }
   #vidchan .ch span { font:600 9px Arial; color:#8f8fa0; letter-spacing:.06em; }
   /* A channel with nothing behind it is still shown -- hiding it would say the
@@ -118,17 +143,59 @@
      No border and no accent frame -- an address bar is chrome, and a glowing
      box around the top of every page is a second thing competing with the page
      for attention. Just the text on a dark strip. */
-  #tvbar { position:fixed; z-index:10; display:none; pointer-events:auto;
-           box-sizing:border-box; height:26px; line-height:26px;
-           padding:0 12px; border:0; border-radius:0; outline:none;
-           background:rgba(4,6,14,.92); color:#8fb6c4;
+  /* THE PAGE'S HEADER -- one bar, not two chips on a line.
+     `#tvbar` and `#tvexit` used to be positioned separately by placeTv(), each
+     with its own background, and the bar's width was the frame's width minus
+     the button's measured offsetWidth minus a guessed 8px gap. That is layout
+     done in JavaScript, and it read exactly like what it was: a strip with a
+     notch of scene showing through between the address and the button. A flex
+     row does the same arithmetic for free and cannot disagree with itself.
+
+     THE ALIGNMENT FAULT WAS `line-height`, AND IT WAS INVISIBLE IN THE SOURCE.
+     Both rules said `line-height:26px` (and 24px) and both then set `font:` --
+     and **the `font` shorthand RESETS line-height to `normal`**. Computed style
+     confirmed it: `lineHeight: "normal"` on both, so ~13px of text sat at the
+     top of a 26px box with 13px of nothing under it. Re-ordering the two
+     declarations would fix it and would break again the next time somebody
+     reached for the shorthand, so neither element sets a line-height now:
+     `align-items:center` on the row centres them, and an <input> centres its
+     own value in its content box. */
+  #tvhead { position:fixed; z-index:10; display:none; pointer-events:auto;
+            box-sizing:border-box; height:34px; align-items:center;
+            background:rgba(4,6,14,.94);
+            border-bottom:1px solid color-mix(in srgb, var(--acc) 22%, transparent); }
+  /* `min-width:0` IS LOAD-BEARING. A flex item will not shrink below its own
+     content, so without it a long address pushes the button off the end of the
+     bar instead of being ellipsised -- the same defect the drive-in's tab
+     titles had, which is why `TRAVELMONST` was cut mid-word. */
+  #tvbar { flex:1 1 auto; min-width:0; align-self:stretch;
+           box-sizing:border-box; padding:0 12px;
+           border:0; border-radius:0; outline:none;
+           background:transparent; color:#8fb6c4;
            font:600 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
            white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #tvbar:hover { color:#cfe6ec; }
+  /* THE WAY OUT OF A PAGE. A full-frame console has no cockpit left on screen
+     and takes the keyboard the moment you click into it, so every route back
+     was a thing you had to already know: `V` puts the eye up but REMEMBERS the
+     page, so leaning in again brings the same page back and never the controls.
+     Reported exactly that way -- "there is no way to exit the code editor and
+     go back to the controls".
+
+     It rides the address bar's row because that row is already the one strip of
+     RAVIO left over a page, and z-index 11 puts it over the bar it shares a
+     line with rather than beside it. */
+  #tvexit { flex:0 0 auto; align-self:stretch; cursor:pointer;
+            display:flex; align-items:center;
+            box-sizing:border-box; padding:0 14px;
+            border:0; border-left:1px solid color-mix(in srgb, var(--acc) 40%, transparent);
+            background:transparent; color:var(--acc); white-space:nowrap;
+            font:700 11px Arial; letter-spacing:.14em; }
+  #tvexit:hover { background:var(--acc); color:#04060c; }
   /* Focused it is being typed into, so it stops being background furniture --
      but still with no border: the caret and the brighter text say it. */
   #tvbar:focus { color:#fff; background:rgba(2,3,8,.97); }
-  #tvbar::selection { background:rgba(45,226,230,.35); color:#fff; }
+  #tvbar::selection { background:color-mix(in srgb, var(--cool) 35%, transparent); color:#fff; }
   #gl { position:fixed; inset:0; display:block;
         width:100%; height:100%; }   /* explicit: see note in resize() */
 
@@ -161,34 +228,34 @@
 
   .panel { position:absolute; background:rgba(6,9,20,.86);
            border:1px solid rgba(255,184,77,.5); border-radius:8px;
-           padding:9px 13px; box-shadow:inset 0 0 22px rgba(45,226,230,.07); }
+           padding:9px 13px; box-shadow:inset 0 0 22px color-mix(in srgb, var(--cool) 7.0%, transparent); }
   .k   { font:700 10px Arial; letter-spacing:.18em; color:#ffb84d; }
   .v   { font:900 22px "Arial Black",Arial; line-height:1.12; }
   .sub { font:600 11px Arial; color:#9aa2bd; }
 
   #where { top:16px; left:18px; pointer-events:auto; }
-  .pick { cursor:pointer; border-bottom:1px dashed rgba(242,193,78,.45); }
-  .pick:hover { color:#F2C14E; }
+  .pick { cursor:pointer; border-bottom:1px dashed color-mix(in srgb, var(--acc) 45%, transparent); }
+  .pick:hover { color:var(--acc); }
   /* The full list, so a district or lane is CHOSEN rather than nudged past.
      Stepping one at a time is fine for two options and useless for thirty-one. */
   #picker { margin-top:10px; max-height:52vh; overflow-y:auto;
-            border-top:1px solid rgba(242,193,78,.35); padding-top:8px;
+            border-top:1px solid color-mix(in srgb, var(--acc) 35%, transparent); padding-top:8px;
             min-width:230px; }
   #picker[hidden] { display:none; }
   .pk { display:flex; justify-content:space-between; gap:12px; align-items:baseline;
         padding:5px 8px; border-radius:5px; cursor:pointer;
         font:700 13px Arial; color:#e8e2d0; }
-  .pk:hover { background:rgba(242,193,78,.16); }
-  .pk.on { background:rgba(242,193,78,.24); color:#fff; }
+  .pk:hover { background:color-mix(in srgb, var(--acc) 16%, transparent); }
+  .pk.on { background:color-mix(in srgb, var(--acc) 24%, transparent); color:#fff; }
   .pk .rung { font:600 10px Arial; color:#8f8fa0; letter-spacing:.06em; }
   .pk .rung.up { color:#7be3a0; }
   .pkh { font:700 10px Arial; letter-spacing:.16em; color:#ffb84d;
          padding:2px 8px 6px; }
   #where .row { display:flex; align-items:center; gap:8px; }
-  .st { pointer-events:auto; cursor:pointer; background:rgba(242,193,78,.12);
-        border:1px solid rgba(242,193,78,.5); color:#F2C14E; border-radius:5px;
+  .st { pointer-events:auto; cursor:pointer; background:color-mix(in srgb, var(--acc) 12%, transparent);
+        border:1px solid color-mix(in srgb, var(--acc) 50%, transparent); color:var(--acc); border-radius:5px;
         font:700 13px Arial; padding:1px 7px; line-height:1.3; }
-  .st:hover { background:rgba(242,193,78,.28); }
+  .st:hover { background:color-mix(in srgb, var(--acc) 28.0%, transparent); }
   #odo   { top:16px; right:18px; text-align:right; pointer-events:auto; }
 
   /* The odometer's TAPE. The number alone answers "how far" and nothing else:
@@ -199,7 +266,7 @@
      Right-anchored, so opening it grows the panel LEFT over empty sky rather
      than pushing the readout off the corner it has always been in. */
   #tape { margin-top:9px; width:min(430px,46vw); text-align:left;
-          border-top:1px solid rgba(242,193,78,.35); padding-top:7px; }
+          border-top:1px solid color-mix(in srgb, var(--acc) 35%, transparent); padding-top:7px; }
   #tape[hidden] { display:none; }
   /* THE PANEL IS FOUR TIMES WIDER WITH THE TAPE OUT, and every line above it
      was written right-aligned for a corner readout. Opened, that left three
@@ -214,8 +281,8 @@
   #tapehd { display:flex; align-items:baseline; gap:8px; justify-content:space-between;
             font:700 10px Arial; letter-spacing:.14em; color:#ffb84d;
             padding-bottom:6px; }
-  #tapego { width:64px; background:#0d1526; color:#2DE2E6;
-            border:1px solid rgba(45,226,230,.4); border-radius:5px;
+  #tapego { width:64px; background:#0d1526; color:var(--cool);
+            border:1px solid color-mix(in srgb, var(--cool) 40%, transparent); border-radius:5px;
             font:700 11px Arial; letter-spacing:.06em; padding:2px 6px;
             text-align:right; }
   #tapewrap { position:relative; }
@@ -229,13 +296,13 @@
      and shifted, from a rule that was only ever meant to draw a line. */
   #tapecv { display:block; width:100%; height:58px; cursor:crosshair;
             background:rgba(120,150,210,.055); border-radius:4px;
-            box-shadow:inset 0 0 0 1px rgba(242,193,78,.16); }
+            box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--acc) 16%, transparent); }
   /* The hover card is the scrub-bar preview: the row is already in `journal`,
      so pointing at a tick can show what is THERE without a fetch and without
      leaving the road. */
   #tapetip { position:absolute; bottom:64px; pointer-events:none;
              max-width:300px; background:rgba(4,7,16,.96);
-             border:1px solid rgba(45,226,230,.4); border-radius:6px;
+             border:1px solid color-mix(in srgb, var(--cool) 40%, transparent); border-radius:6px;
              padding:6px 9px; font:600 11px/1.45 Arial; color:#cfd6e8;
              transform:translateX(-50%); white-space:normal; z-index:3; }
   #tapetip[hidden] { display:none; }
@@ -263,11 +330,11 @@
      first measurement lands. */
   #voicebar button, #sayctl button, #sayreply button {
                      cursor:pointer; background:rgba(6,9,20,.86);
-                     border:1px solid rgba(45,226,230,.45); color:#2DE2E6;
+                     border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); color:var(--cool);
                      border-radius:6px; font:700 10px Arial; letter-spacing:.13em;
                      padding:5px 9px; }
   #voicebar button:hover, #sayctl button:hover, #sayreply button:hover {
-                     background:rgba(45,226,230,.18); }
+                     background:color-mix(in srgb, var(--cool) 18%, transparent); }
   #voicebar button.off, #sayctl button.on { border-color:rgba(255,93,162,.6);
                      color:#FF5DA2; }
   #voicebar button:disabled, #sayreply button:disabled {
@@ -321,7 +388,7 @@
             to occlude what is behind it or it is not a card, it is a tint. */
          background:#04060e; box-shadow:0 10px 34px rgba(0,0,0,.6);
          border-radius:8px; padding:9px 14px;
-         border:1px solid rgba(45,226,230,.22); }
+         border:1px solid color-mix(in srgb, var(--cool) 22%, transparent); }
   #saytxt { font:900 20px "Arial Black",Arial; line-height:1.34; }
   /* Silence is a real state -- §8 -- so it is labelled rather than left blank,
      and it is labelled in a quieter face so it never reads as a spoken line. */
@@ -343,12 +410,12 @@
      just say", not "what did it say first". Every row is clickable and speaks
      THAT line -- repeat is only ever the top row of the same list. */
   #sayhist { margin-top:9px; max-height:34vh; overflow-y:auto; text-align:left;
-             pointer-events:auto; border-top:1px solid rgba(45,226,230,.18);
+             pointer-events:auto; border-top:1px solid color-mix(in srgb, var(--cool) 18%, transparent);
              padding-top:7px; }
   .hrow { padding:5px 7px; border-radius:5px; cursor:pointer;
           border:1px solid transparent; }
-  .hrow:hover { background:rgba(45,226,230,.1);
-                border-color:rgba(45,226,230,.28); }
+  .hrow:hover { background:color-mix(in srgb, var(--cool) 10%, transparent);
+                border-color:color-mix(in srgb, var(--cool) 28.0%, transparent); }
   .hrow .hk { font:700 9px Arial; letter-spacing:.14em; color:#ffb84d; }
   .hrow .ht { font:600 12px/1.42 Arial; color:#cfd6ea; }
   .hrow.on .ht { color:#fff; }
@@ -368,14 +435,14 @@
   #sayreply[hidden] { display:none; }
   #saybox2 { flex:1; resize:none; min-height:38px; max-height:110px;
              background:#080b16; color:#e8ecf7; border-radius:7px;
-             border:1px solid rgba(45,226,230,.3); padding:9px 11px;
+             border:1px solid color-mix(in srgb, var(--cool) 30%, transparent); padding:9px 11px;
              font:400 13px/1.45 Inter,Helvetica,Arial,sans-serif; outline:none; }
-  #saybox2:focus { border-color:rgba(45,226,230,.65); }
+  #saybox2:focus { border-color:color-mix(in srgb, var(--cool) 65%, transparent); }
   #sayreply button.rec { border-color:#FF5DA2; color:#FF5DA2; }
   #saynote { margin-top:6px; font:400 11px/1.5 Arial; color:#7f8aa6;
              text-align:left; }
   #saynote:empty { display:none; }
-  #saynote .heard { color:#F2C14E; font-weight:700; }
+  #saynote .heard { color:var(--acc); font-weight:700; }
 
   #keys { position:absolute; left:18px; bottom:16px; font:600 11px Arial;
           color:#6f7896; line-height:1.5; }
@@ -384,10 +451,10 @@
   /* Owned by flash(), NOT by poll() -- poll blanks #err every tick, so a
      message sharing that element survived about one second. */
   /* No position of its own: it is the second row of #topstack. */
-  #msg  { font:700 15px Arial; color:#F2C14E; text-align:center;
+  #msg  { font:700 15px Arial; color:var(--acc); text-align:center;
           background:#04060e; padding:7px 16px; border-radius:7px;
           box-shadow:0 10px 34px rgba(0,0,0,.6);
-          border:1px solid rgba(242,193,78,.45); }
+          border:1px solid color-mix(in srgb, var(--acc) 45%, transparent); }
   #msg:empty { display:none; }
 
   /* ---- the reading phase -------------------------------------------------
@@ -409,25 +476,25 @@
           font-family:Inter,Helvetica,Arial,sans-serif; }
   #read.on { display:block; }
   #readbox { position:fixed; display:none; flex-direction:column;
-             background:rgba(7,11,22,.93); border:1px solid rgba(45,226,230,.34);
+             background:rgba(7,11,22,.93); border:1px solid color-mix(in srgb, var(--cool) 34%, transparent);
              border-radius:10px; overflow:hidden; opacity:0;
              box-shadow:0 20px 70px rgba(0,0,0,.75),
-                        0 0 0 1px rgba(45,226,230,.10) inset; }
+                        0 0 0 1px color-mix(in srgb, var(--cool) 10%, transparent) inset; }
 
   #readhd { flex:0 0 auto; display:flex; align-items:baseline; gap:14px; padding:15px 20px 13px;
-            border-bottom:1px solid rgba(45,226,230,.2); background:#050813; }
-  #readhd .m  { font:800 26px "Arial Black",Arial; color:#2DE2E6;
+            border-bottom:1px solid color-mix(in srgb, var(--cool) 20%, transparent); background:#050813; }
+  #readhd .m  { font:800 26px "Arial Black",Arial; color:var(--cool);
                 letter-spacing:.5px; }
   #readhd .k  { font:700 11px Arial; letter-spacing:1.6px; text-transform:uppercase;
-                color:#F2C14E; }
+                color:var(--acc); }
   #readhd .at { margin-left:auto; font:400 12px Arial; color:#7f8aa6; }
   /* Only there when there is somewhere to go. A dead back arrow is worse than
      none: it says this panel has a history and then refuses to move. */
-  #readback { cursor:pointer; font:700 22px Arial; color:#2DE2E6; padding:0 2px;
+  #readback { cursor:pointer; font:700 22px Arial; color:var(--cool); padding:0 2px;
               line-height:.8; display:none; }
   #readbox.canback #readback { display:inline; }
-  #readback:hover { color:#F2C14E; }
-  #readbox.ad #readback { color:#F2C14E; }
+  #readback:hover { color:var(--acc); }
+  #readbox.ad #readback { color:var(--acc); }
   #readx { cursor:pointer; font:700 15px Arial; color:#7f8aa6; padding:0 4px; }
   #readx:hover { color:#FF5DA2; }
 
@@ -443,7 +510,7 @@
                  color:#f3ead4; letter-spacing:0; }
   #readbody dl { margin:0; display:flex; flex-wrap:wrap; gap:5px 7px; }
   #readbody .f { display:inline-flex; align-items:baseline; gap:6px;
-                 background:rgba(45,226,230,.07); border-radius:5px;
+                 background:color-mix(in srgb, var(--cool) 7.0%, transparent); border-radius:5px;
                  padding:3px 8px; max-width:100%;
                  font:400 12px/1.45 ui-monospace,Menlo,monospace; }
   #readbody .f b { font:700 10px Arial; letter-spacing:.09em; color:#7f8aa6;
@@ -479,8 +546,8 @@
      -- smaller and quieter than the four chips under it, which are its inputs.
      Held to a column because it is the only running prose above the fold. */
   #readbox.inspect .why { max-width:76ch; font:400 14.5px/1.6 Inter,Helvetica,Arial;
-                          color:#e6ecf7; background:rgba(242,193,78,.07);
-                          border-left:3px solid rgba(242,193,78,.75);
+                          color:#e6ecf7; background:color-mix(in srgb, var(--acc) 7.0%, transparent);
+                          border-left:3px solid color-mix(in srgb, var(--acc) 75%, transparent);
                           border-radius:0 7px 7px 0; padding:11px 15px;
                           margin:0 0 15px; }
 
@@ -489,14 +556,14 @@
      was set at the same weight as its sample count. */
   #readbox.inspect #readbody dl { gap:7px 8px; margin-bottom:2px; }
   #readbox.inspect #readbody .f { padding:5px 11px; font-size:13px;
-                          background:rgba(45,226,230,.09);
-                          border:1px solid rgba(45,226,230,.18); }
+                          background:color-mix(in srgb, var(--cool) 9%, transparent);
+                          border:1px solid color-mix(in srgb, var(--cool) 18%, transparent); }
   #readbox.inspect #readbody .f span { color:#eaf3ff; font-weight:600; }
 
   #readbox.inspect .sec { font-size:11px; margin:22px 0 10px;
                           display:flex; align-items:center; gap:11px; }
   #readbox.inspect .sec::after { content:''; flex:1 1 auto; height:1px;
-                          background:rgba(242,193,78,.20); }
+                          background:color-mix(in srgb, var(--acc) 20%, transparent); }
 
   /* CARDS IN A GRID, not a stack of hairlines. 23 records as full-width rows in
      a 1180px panel is 23 lines of ~150 characters that all look identical --
@@ -513,10 +580,10 @@
      pointer finds one record at a time and a glance never finds at all. */
   #readbox.inspect .rec.go { position:relative; padding-right:26px; }
   #readbox.inspect .rec.go::after { content:'\203A'; position:absolute;
-                    right:11px; top:8px; color:#2DE2E6; font:700 18px Arial;
+                    right:11px; top:8px; color:var(--cool); font:700 18px Arial;
                     opacity:.5; }
-  #readbox.inspect .rec.go:hover { background:rgba(45,226,230,.09);
-                    border-color:rgba(45,226,230,.5); }
+  #readbox.inspect .rec.go:hover { background:color-mix(in srgb, var(--cool) 9%, transparent);
+                    border-color:color-mix(in srgb, var(--cool) 50%, transparent); }
   #readbox.inspect .rec.go:hover::after { opacity:1; }
   #readbox.inspect .rt { font-size:13.5px; margin-bottom:4px; }
   /* Proportional, not 11px monospace. `sub` carries prose at least as often as
@@ -547,24 +614,24 @@
   /* Two scroll areas stacked, each drawing a default 15px platform bar over the
      panel's own border. Thin and on-palette, so the panel reads as one object. */
   #readbody, #readchat { scrollbar-width:thin;
-                    scrollbar-color:rgba(45,226,230,.32) transparent; }
+                    scrollbar-color:color-mix(in srgb, var(--cool) 32%, transparent) transparent; }
   #readbody::-webkit-scrollbar, #readchat::-webkit-scrollbar { width:9px; }
   #readbody::-webkit-scrollbar-track,
   #readchat::-webkit-scrollbar-track { background:transparent; }
   #readbody::-webkit-scrollbar-thumb, #readchat::-webkit-scrollbar-thumb {
-                    background:rgba(45,226,230,.26); border-radius:5px; }
+                    background:color-mix(in srgb, var(--cool) 26%, transparent); border-radius:5px; }
   #readbody::-webkit-scrollbar-thumb:hover,
-  #readchat::-webkit-scrollbar-thumb:hover { background:rgba(45,226,230,.5); }
+  #readchat::-webkit-scrollbar-thumb:hover { background:color-mix(in srgb, var(--cool) 50%, transparent); }
   #readbody .why { font:400 13px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
-                   border-left:2px solid rgba(242,193,78,.55); padding-left:10px;
+                   border-left:2px solid color-mix(in srgb, var(--acc) 55.0%, transparent); padding-left:10px;
                    margin:0 0 11px; white-space:pre-wrap; }
   #readbody .sec { font:700 10px Arial; letter-spacing:.15em; color:#ffb84d;
                    text-transform:uppercase; margin:14px 0 7px; }
   #readbody .rec { border-top:1px solid rgba(127,138,166,.16); padding:7px 0; }
   #readbody .rec.go { cursor:pointer; }
-  #readbody .rec.go:hover { background:rgba(45,226,230,.07); }
+  #readbody .rec.go:hover { background:color-mix(in srgb, var(--cool) 7.0%, transparent); }
   #readbody .rt { font:600 13px/1.4 Inter,Helvetica,Arial; color:#f3ead4; }
-  #readbody .rs { font:400 11px/1.45 ui-monospace,Menlo,monospace; color:#2DE2E6;
+  #readbody .rs { font:400 11px/1.45 ui-monospace,Menlo,monospace; color:var(--cool);
                   margin-top:2px; }
   #readbody .rm { font:400 11px/1.45 Inter,Helvetica,Arial; color:#7f8aa6;
                   margin-top:2px; }
@@ -573,60 +640,60 @@
          font:700 11px Arial; letter-spacing:.04em;
          border:1px solid rgba(127,138,166,.42);
          background:rgba(11,16,32,.9); color:#cfd6ea; }
-  .act:hover { border-color:#2DE2E6; color:#2DE2E6; }
+  .act:hover { border-color:var(--cool); color:var(--cool); }
   /* Fires vs navigates, told apart on sight: a control that acts on the world
      must not look like a link to a page about it. */
-  .act.hot { border-color:rgba(45,226,230,.75); color:#2DE2E6;
-             background:rgba(45,226,230,.10); }
+  .act.hot { border-color:color-mix(in srgb, var(--cool) 75%, transparent); color:var(--cool);
+             background:color-mix(in srgb, var(--cool) 10%, transparent); }
   .act.nav { border-style:dashed; color:#9aa2bd; }
 
   /* THE PANEL IS THE ADVERT. Same field, same palette, same heavy face as
-     sign.js paints on the billboard -- #0d0a06 ground, a 16px #F2C14E rule,
+     sign.js paints on the billboard -- #0d0a06 ground, a 16px var(--acc) rule,
      the amber kicker over white Arial Black. You closed on a specific sign and
      what opens has to still be that sign, only near enough to read and act on.
      Rendering the house style here would make the flight a bait and switch. */
   #readbox.ad { background:#0d0a06; border:0;
-                box-shadow:inset 0 0 0 13px #F2C14E, 0 24px 80px rgba(0,0,0,.8); }
+                box-shadow:inset 0 0 0 13px var(--acc), 0 24px 80px rgba(0,0,0,.8); }
   #readbox.ad #readhd { background:transparent; border-bottom:0;
                         padding:26px 34px 6px; }
-  #readbox.ad #readhd .m { color:#C8862A; font:700 20px Arial; letter-spacing:.05em; }
-  #readbox.ad #readhd .k { color:#C8862A; font:700 20px Arial; }
-  #readbox.ad #readhd .at { color:#F2C14E; font:700 15px Arial; letter-spacing:.16em; }
+  #readbox.ad #readhd .m { color:var(--rim); font:700 20px Arial; letter-spacing:.05em; }
+  #readbox.ad #readhd .k { color:var(--rim); font:700 20px Arial; }
+  #readbox.ad #readhd .at { color:var(--acc); font:700 15px Arial; letter-spacing:.16em; }
   #readbox.ad #readbody { max-height:none; flex:1 1 auto; padding:4px 34px 18px;
                           text-align:center; }
-  #readbox.ad .adkick { color:#F2C14E; font:700 17px Arial; letter-spacing:.16em;
+  #readbox.ad .adkick { color:var(--acc); font:700 17px Arial; letter-spacing:.16em;
                         margin:0 0 14px; }
   #readbox.ad .adbody { color:#fff; font:900 30px/1.22 "Arial Black",Arial;
                         margin:0 0 6px; }
-  #readbox.ad .sec { color:#C8862A; text-align:left; }
-  #readbox.ad .rec { border-top:1px solid rgba(242,193,78,.22); text-align:left; }
-  #readbox.ad .rt { color:#F2C14E; font:700 11px Arial; letter-spacing:.14em;
+  #readbox.ad .sec { color:var(--rim); text-align:left; }
+  #readbox.ad .rec { border-top:1px solid color-mix(in srgb, var(--acc) 22%, transparent); text-align:left; }
+  #readbox.ad .rt { color:var(--acc); font:700 11px Arial; letter-spacing:.14em;
                     text-transform:uppercase; }
   #readbox.ad .rm { color:#e8e2d0; }
   #readbox.ad #readchat, #readbox.ad #readsay { background:rgba(0,0,0,.30);
-                        border-top:1px solid rgba(242,193,78,.30); }
+                        border-top:1px solid color-mix(in srgb, var(--acc) 30%, transparent); }
 
-  #readchat { border-top:1px solid rgba(45,226,230,.2); background:#04060f;
+  #readchat { border-top:1px solid color-mix(in srgb, var(--cool) 20%, transparent); background:#04060f;
               flex:1 1 auto; min-height:0; overflow:auto; padding:12px 20px; }
   #readchat .cm { font:400 14px/1.55 Inter,Helvetica,Arial; color:#cfd6ea;
                   margin:0 0 10px; padding-left:11px;
                   border-left:2px solid rgba(127,138,166,.4); }
-  #readchat .cm.you  { border-left-color:#2DE2E6; color:#f3ead4; }
-  #readchat .cm.amp  { border-left-color:#F2C14E; }
+  #readchat .cm.you  { border-left-color:var(--cool); color:#f3ead4; }
+  #readchat .cm.amp  { border-left-color:var(--acc); }
   #readchat .cm b { font:700 10px Arial; letter-spacing:1.4px; color:#7f8aa6;
                     display:block; text-transform:uppercase; margin-bottom:2px; }
 
   #readsay { flex:0 0 auto; display:flex; gap:9px; padding:13px 20px 16px; align-items:flex-end;
-             border-top:1px solid rgba(45,226,230,.2); background:#050813; }
+             border-top:1px solid color-mix(in srgb, var(--cool) 20%, transparent); background:#050813; }
   #saybox { flex:1; resize:none; min-height:44px; max-height:150px;
             background:#0b1020; color:#f3ead4; border-radius:9px;
             border:1px solid rgba(127,138,166,.36); padding:11px 13px;
             font:400 15px/1.45 Inter,Helvetica,Arial; user-select:text; }
-  #saybox:focus { outline:none; border-color:#2DE2E6; }
+  #saybox:focus { outline:none; border-color:var(--cool); }
   #readsay button { cursor:pointer; border-radius:9px; padding:11px 15px;
                     font:700 12px Arial; letter-spacing:1.1px;
-                    border:1px solid rgba(45,226,230,.4);
-                    background:#0d1526; color:#2DE2E6; }
+                    border:1px solid color-mix(in srgb, var(--cool) 40%, transparent);
+                    background:#0d1526; color:var(--cool); }
   #readsay button:hover { background:#132038; }
   #readsay button:disabled { opacity:.4; cursor:default; }
   #mic.rec { border-color:#FF5DA2; color:#FF5DA2;
@@ -635,7 +702,7 @@
   #readnote { padding:0 20px 14px; font:400 12px/1.5 Arial; color:#7f8aa6;
               background:#050813; }
   #readnote:empty { display:none; }
-  #readnote .heard { color:#2DE2E6; }
+  #readnote .heard { color:var(--cool); }
 
   /* --- the stage: what a gear other than D puts in the windshield ---------
      z-index 8: over the dash canvas (6) and the mirrors (7), under the TV (9)
@@ -678,14 +745,14 @@
   #stagehd { flex:0 0 auto; display:flex; align-items:center; gap:12px;
              padding:7px 16px; background:rgba(4,6,12,.9);
              border-bottom:1px solid rgba(200,134,42,.28);
-             font:700 11px Arial; letter-spacing:.18em; color:#F2C14E; }
+             font:700 11px Arial; letter-spacing:.18em; color:var(--acc); }
   #stagehd .sub { color:#7f8aa6; letter-spacing:.06em; font-weight:600;
                   text-transform:none; }
   #stagehd .sp { flex:1 1 auto; }
   #stagehd .back { cursor:pointer; border-radius:5px; padding:3px 9px;
-             border:1px solid rgba(45,226,230,.45); background:rgba(6,9,20,.9);
-             color:#2DE2E6; font:700 10px Arial; letter-spacing:.12em; }
-  #stagehd .back:hover { background:rgba(45,226,230,.2); }
+             border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); background:rgba(6,9,20,.9);
+             color:var(--cool); font:700 10px Arial; letter-spacing:.12em; }
+  #stagehd .back:hover { background:color-mix(in srgb, var(--cool) 20%, transparent); }
   .scene { flex:1 1 auto; min-height:0; display:none; }
   .scene.on { display:flex; }
   .stagenote { font:600 11px Arial; color:#7f8aa6; letter-spacing:.04em; }
@@ -753,23 +820,23 @@
   .mixrow { display:flex; gap:8px; align-items:center; padding:10px 12px;
            border-bottom:1px solid rgba(127,138,166,.18); }
   #mixer button { cursor:pointer; border-radius:6px; padding:6px 10px;
-           border:1px solid rgba(45,226,230,.45); background:rgba(6,9,20,.9);
-           color:#2DE2E6; font:700 10px Arial; letter-spacing:.12em; }
-  #mixer button:hover { background:rgba(45,226,230,.2); }
+           border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); background:rgba(6,9,20,.9);
+           color:var(--cool); font:700 10px Arial; letter-spacing:.12em; }
+  #mixer button:hover { background:color-mix(in srgb, var(--cool) 20%, transparent); }
   #mixer button:disabled { opacity:.35; cursor:default; }
   #recbtn.rec { border-color:#FF5DA2; color:#FF5DA2;
                 animation:pulse 1.1s ease-in-out infinite; }
   .mixrow .sp { flex:1 1 auto; }
   .mixrow.col { flex-direction:column; align-items:stretch; gap:5px; }
-  #rectime { font:700 12px "SF Mono",Menlo,Consolas,monospace; color:#F2C14E; }
+  #rectime { font:700 12px "SF Mono",Menlo,Consolas,monospace; color:var(--acc); }
   #mixer select, #mixer input[type=range] { width:100%; }
   #mixer select { background:rgba(2,3,8,.9); color:#cfe6ec; border-radius:6px;
            border:1px solid rgba(127,138,166,.3); padding:5px 6px;
            font:600 11px Arial; }
-  #mixer select:focus { outline:none; border-color:#2DE2E6; }
-  #mixer input[type=range] { accent-color:#2DE2E6; cursor:pointer; }
+  #mixer select:focus { outline:none; border-color:var(--cool); }
+  #mixer input[type=range] { accent-color:var(--cool); cursor:pointer; }
   .vulab { font:700 9px Arial; letter-spacing:.14em; color:#7f8aa6; }
-  .vulab span { color:#F2C14E; }
+  .vulab span { color:var(--acc); }
 
   /* ---- the VU ----------------------------------------------------------
      A LOG scale, not a linear one. A meter that maps amplitude straight to
@@ -786,7 +853,7 @@
               margin-bottom:5px; }
   #vudb { font:700 11px "SF Mono",Menlo,Consolas,monospace; color:#cfe6ec;
           letter-spacing:0; }
-  #vudb.hot { color:#FF5A3C; }
+  #vudb.hot { color:var(--warn); }
   .vubar { position:relative; height:12px; border-radius:3px; overflow:hidden;
            background:rgba(127,138,166,.14);
            box-shadow:inset 0 1px 3px rgba(0,0,0,.6); }
@@ -799,9 +866,9 @@
      never give by accident. Faint enough to be a scale, present enough to say
      where the red is before you get there. */
   .vubar:before { content:''; position:absolute; inset:0; opacity:.09;
-     background:linear-gradient(90deg,#2DE2E6 0%,#7be3a0 52%,#F2C14E 78%,#FF5A3C 92%); }
+     background:linear-gradient(90deg,var(--cool) 0%,#7be3a0 52%,var(--acc) 78%,var(--warn) 92%); }
   .vubar i { position:absolute; left:0; top:0; bottom:0; width:0;
-     background:linear-gradient(90deg,#2DE2E6 0%,#7be3a0 52%,#F2C14E 78%,#FF5A3C 92%);
+     background:linear-gradient(90deg,var(--cool) 0%,#7be3a0 52%,var(--acc) 78%,var(--warn) 92%);
      background-size:var(--vuw,100%) 100%; background-repeat:no-repeat; }
   .vubar b { position:absolute; top:0; bottom:0; width:2px; left:0;
              background:#fff; opacity:0; }
@@ -810,7 +877,7 @@
   #micmon.on { border-color:#FF5DA2; color:#FF5DA2; }
   #mixnote { padding:0 12px 10px; font:600 11px/1.5 Arial; color:#7f8aa6; }
   #mixnote:empty { display:none; }
-  #mixnote .heard { color:#2DE2E6; }
+  #mixnote .heard { color:var(--cool); }
 
   /* ---- R: the reel, full frame ----------------------------------------- */
   #scene-r { flex-direction:row; }
@@ -846,10 +913,10 @@
              background:linear-gradient(180deg,rgba(3,4,10,0),
                         rgba(3,4,10,.55) 42%,rgba(3,4,10,.92) 72%,rgba(3,4,10,.97)); }
   #reelbar button { cursor:pointer; border-radius:6px; padding:5px 9px;
-             border:1px solid rgba(45,226,230,.45); background:rgba(6,9,20,.86);
-             color:#2DE2E6; font:700 11px Arial; }
-  #reelbar button:hover { background:rgba(45,226,230,.2); }
-  #reelbar button.armed { border-color:#F2C14E; color:#F2C14E;
+             border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); background:rgba(6,9,20,.86);
+             color:var(--cool); font:700 11px Arial; }
+  #reelbar button:hover { background:color-mix(in srgb, var(--cool) 20%, transparent); }
+  #reelbar button.armed { border-color:var(--acc); color:var(--acc);
                           animation:armpulse 1.4s ease-in-out infinite; }
   /* `min-width:0` on both, and it is the fix rather than a tidy-up. A flex item
      defaults to min-width:auto, which refuses to shrink below its own content
@@ -857,7 +924,7 @@
      end ("-u-l8er.link/...") while `overflow:hidden` and `text-overflow` sat
      there doing nothing. The url yields first: it is the footnote. */
   #reelnow { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
-             white-space:nowrap; color:#F2C14E; font-weight:700; }
+             white-space:nowrap; color:var(--acc); font-weight:700; }
   #reelwhy { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
              white-space:nowrap; }
   #reellist { flex:0 0 268px; display:flex; flex-direction:column; min-height:0;
@@ -868,9 +935,9 @@
   #reelchan .c { cursor:pointer; border-radius:5px; padding:4px 8px;
               border:1px solid rgba(127,138,166,.3); background:rgba(11,16,32,.7);
               font:700 9px Arial; letter-spacing:.1em; color:#9aa2bd; }
-  #reelchan .c:hover { border-color:#2DE2E6; color:#2DE2E6; }
-  #reelchan .c.on { border-color:#F2C14E; color:#F2C14E;
-                    background:rgba(242,193,78,.16); }
+  #reelchan .c:hover { border-color:var(--cool); color:var(--cool); }
+  #reelchan .c.on { border-color:var(--acc); color:var(--acc);
+                    background:color-mix(in srgb, var(--acc) 16%, transparent); }
   /* A channel with nothing behind it is still LISTED, greyed and named -- the
      rule §10.3 already settled for the mirror's selector. Hiding it would
      claim the site has three channels when it has four and one is down. */
@@ -879,8 +946,8 @@
   #reelq { flex:1 1 auto; min-height:0; overflow:auto; padding:4px 6px 10px; }
   #reelq .t { display:flex; gap:8px; cursor:pointer; border-radius:6px;
               padding:6px 8px; font:600 11px/1.35 Arial; color:#9aa2bd; }
-  #reelq .t:hover { background:rgba(45,226,230,.12); color:#cfe6ec; }
-  #reelq .t.on { background:rgba(242,193,78,.18); color:#fff; }
+  #reelq .t:hover { background:color-mix(in srgb, var(--cool) 12%, transparent); color:#cfe6ec; }
+  #reelq .t.on { background:color-mix(in srgb, var(--acc) 18%, transparent); color:#fff; }
   #reelq .t i { flex:0 0 20px; font-style:normal; color:#5c6580; }
   #reelq .none { padding:14px 8px; font:600 11px/1.6 Arial; color:#5c6580; }
 
@@ -919,12 +986,12 @@
              box-shadow:0 18px 60px rgba(0,0,0,.7); }
   #parkhd { flex:0 0 auto; display:flex; align-items:center; gap:8px;
             padding:8px 10px; border-bottom:1px solid rgba(200,134,42,.22);
-            font:700 10px Arial; letter-spacing:.18em; color:#F2C14E; }
+            font:700 10px Arial; letter-spacing:.18em; color:var(--acc); }
   #parkhd .sp { flex:1 1 auto; }
   #parkhd .back { cursor:pointer; border-radius:5px; padding:3px 8px;
-             border:1px solid rgba(45,226,230,.45); background:rgba(6,9,20,.9);
-             color:#2DE2E6; font:700 9px Arial; letter-spacing:.12em; }
-  #parkhd .back:hover { background:rgba(45,226,230,.2); }
+             border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); background:rgba(6,9,20,.9);
+             color:var(--cool); font:700 9px Arial; letter-spacing:.12em; }
+  #parkhd .back:hover { background:color-mix(in srgb, var(--cool) 20%, transparent); }
   #tabbar { flex:1 1 auto; min-height:0; display:flex; flex-direction:column;
             align-items:stretch; gap:3px; padding:2px 8px 10px;
             overflow-y:auto; overflow-x:hidden; }
@@ -936,29 +1003,92 @@
          border-radius:6px; background:rgba(6,9,20,.8);
          font:600 11px Arial; color:#8f9ab8; white-space:nowrap; }
   .tab:hover { color:#cfe6ec; }
-  .tab.on { background:rgba(16,22,42,.95); color:#F2C14E;
-            border-color:rgba(242,193,78,.5); }
+  .tab.on { background:rgba(16,22,42,.95); color:var(--acc);
+            border-color:color-mix(in srgb, var(--acc) 50%, transparent); }
   /* min-width:0, the same finding as #reelnow: a flex item will not shrink
      below its own content, so a long page title pushed the close button out of
      the rail instead of ellipsing. */
   .tab .t { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
   .tab .x { flex:0 0 auto; opacity:.5; font-weight:700; }
-  .tab .x:hover { opacity:1; color:#FF5A3C; }
+  .tab .x:hover { opacity:1; color:var(--warn); }
   /* Ordered LAST in the rail but pinned to the top of the list, because a new
      tab belongs beside the tabs and the list grows downward from it. */
   #tabnew { flex:0 0 auto; order:-1; cursor:pointer; text-align:center;
-            padding:6px 8px; border:1px dashed rgba(45,226,230,.35);
+            padding:6px 8px; border:1px dashed color-mix(in srgb, var(--cool) 35%, transparent);
             border-radius:6px; margin-bottom:3px;
-            background:rgba(6,9,20,.7); color:#2DE2E6;
+            background:rgba(6,9,20,.7); color:var(--cool);
             font:700 10px Arial; letter-spacing:.12em; }
-  #tabnew:hover { background:rgba(45,226,230,.18); }
+  #tabnew:hover { background:color-mix(in srgb, var(--cool) 18%, transparent); }
+  /* MACHINES sits above + NEW TAB (order -2 against its -1): a tab of the web
+     and a tab of a running machine are the same kind of thing on this rail, and
+     the two ways of opening one belong together. */
+  #tabvps { flex:0 0 auto; order:-2; cursor:pointer; text-align:center;
+            padding:6px 8px; border:1px dashed color-mix(in srgb, var(--warn) 40%, transparent);
+            border-radius:6px; margin-bottom:3px;
+            background:rgba(6,9,20,.7); color:var(--warn);
+            font:700 10px Arial; letter-spacing:.12em; }
+  #tabvps:hover { background:color-mix(in srgb, var(--warn) 18%, transparent); }
+  /* The fleet list is ordered with the button so it opens directly beneath it
+     rather than under the whole tab list. */
+  #vpslist { order:-2; flex:0 0 auto; margin-bottom:5px; display:flex;
+             flex-direction:column; gap:3px; }
+  /* An ID selector setting `display` BEATS the [hidden] attribute, so without
+     this the list never closes and opening a machine leaves it covering the tab
+     strip. Same fix, and same reason, as #park[hidden] above. */
+  #vpslist[hidden] { display:none; }
+  #vpslist .m { display:flex; align-items:center; gap:6px; cursor:pointer;
+                padding:5px 7px; border-radius:5px; background:rgba(2,3,8,.75);
+                border:1px solid rgba(127,138,166,.2);
+                font:600 10px Arial; color:#8f9ab8; white-space:nowrap; }
+  #vpslist .m:hover { color:#cfe6ec; border-color:var(--warn); }
+  #vpslist .m .dot { flex:0 0 auto; width:6px; height:6px; border-radius:50%;
+                     background:#4a5570; }
+  #vpslist .m .dot.up { background:#5ad07a; }
+  #vpslist .m .dot.boot { background:var(--warn); }
+  #vpslist .m .n { flex:1 1 auto; min-width:0; overflow:hidden;
+                   text-overflow:ellipsis; }
+  #vpslist .m .s { flex:0 0 auto; opacity:.6; font-weight:700; }
+  #vpslist .m.on { border-color:var(--warn); color:#cfe6ec;
+                   background:rgba(16,22,42,.95); }
+  #vpslist .none { padding:5px 7px; font:600 10px/1.5 Arial; color:#5c6580; }
+  /* The action strip belongs to the row above it, so it is inset and shares
+     that row's highlight rather than reading as a sibling machine. */
+  #vpslist .acts { display:flex; flex-wrap:wrap; gap:3px; padding:4px 0 5px 8px; }
+  #vpslist .acts button { cursor:pointer; border-radius:4px; padding:3px 6px;
+                          border:1px solid rgba(127,138,166,.3);
+                          background:rgba(2,3,8,.8); color:#8f9ab8;
+                          font:700 9px Arial; letter-spacing:.06em;
+                          text-transform:uppercase; }
+  #vpslist .acts button:hover { border-color:var(--cool); color:var(--cool); }
+  #vpslist .acts button.danger:hover { border-color:var(--warn); color:var(--warn); }
+  #vpslist .acts button:disabled { opacity:.35; cursor:default;
+                                   border-color:rgba(127,138,166,.3); color:#8f9ab8; }
+  #vpslist .mnew { cursor:pointer; text-align:center; margin-top:4px;
+                   padding:5px 7px; border-radius:5px;
+                   border:1px dashed rgba(127,138,166,.28);
+                   color:#8f9ab8; font:700 9px Arial; letter-spacing:.1em; }
+  #vpslist .mnew:hover { color:var(--warn); border-color:var(--warn); }
+  #vpslist .mform { display:flex; flex-direction:column; gap:4px; padding:6px 0 2px; }
+  #vpslist .mform .row { display:flex; gap:4px; }
+  #vpslist .mform input, #vpslist .mform select {
+      min-width:0; background:rgba(2,3,8,.9); color:#cfe6ec;
+      border:1px solid rgba(127,138,166,.3); border-radius:4px;
+      padding:4px 6px; font:600 10px Arial; }
+  #vpslist .mform .row input { flex:1 1 0; }
+  #vpslist .mform label { display:flex; align-items:center; gap:5px;
+                          font:600 10px Arial; color:#8f9ab8; cursor:pointer; }
+  #vpslist .mform button { cursor:pointer; border-radius:5px; padding:5px;
+                           border:1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+                           background:rgba(6,9,20,.8); color:var(--warn);
+                           font:700 10px Arial; letter-spacing:.08em; }
+  #vpslist .mform button:hover { background:color-mix(in srgb, var(--warn) 18%, transparent); }
   #navbar { flex:0 0 auto; display:flex; gap:6px; align-items:center;
             padding:8px 8px 6px; }
   #navbar button { flex:1 1 auto; cursor:pointer; border-radius:6px;
             padding:4px 0;
-            border:1px solid rgba(45,226,230,.4); background:rgba(6,9,20,.9);
-            color:#2DE2E6; font:700 13px Arial; }
-  #navbar button:hover { background:rgba(45,226,230,.2); }
+            border:1px solid color-mix(in srgb, var(--cool) 40%, transparent); background:rgba(6,9,20,.9);
+            color:var(--cool); font:700 13px Arial; }
+  #navbar button:hover { background:color-mix(in srgb, var(--cool) 20%, transparent); }
   #navbar button:disabled { opacity:.3; cursor:default; }
   #navurl { flex:0 0 auto; margin:0 8px 8px; min-width:0;
             background:rgba(2,3,8,.9);
@@ -970,7 +1100,7 @@
                beneath carries the page's own title, which is the part you were
                actually reading it for. */
             font:600 11px/1.4 "SF Mono",Menlo,Consolas,monospace; }
-  #navurl:focus { outline:none; border-color:#2DE2E6; color:#fff; }
+  #navurl:focus { outline:none; border-color:var(--cool); color:#fff; }
   #parknote { flex:0 0 auto; padding:8px 10px;
               border-top:1px solid rgba(127,138,166,.18);
               font:600 10px/1.5 Arial; color:#5c6580; }
@@ -988,8 +1118,246 @@
               background:#05070e; }
   #screenwrap .empty div { max-width:34em; padding:0 2em; }
   #screenwrap .empty b { display:block; font:800 14px Arial;
-              letter-spacing:.16em; color:#F2C14E; margin-bottom:9px; }
+              letter-spacing:.16em; color:var(--acc); margin-bottom:9px; }
   #screenwrap .empty span { font:600 12px/1.6 Arial; color:#7f8aa6; }
+
+  /* ------------------------------------------------------------------------
+     THE DECK -- the page under the dashboard.
+
+     It is not a new rectangle on this page so much as a room that was already
+     here: the dash is anchored to the bottom of the frame and the lean lifts it
+     by 17% of the height, so there has always been a band of nothing under the
+     cockpit whenever you leaned in. dashLift() is now the only definition of
+     how far the dash rises and deckTop() reads straight off it, so this element
+     cannot slide against the thing it hangs from.
+
+     z-index 8: over the dash canvas (6) and the dial layer (7), under the TV
+     (9) and the park screen (10). It never actually overlaps the dash -- it
+     starts exactly where the dash's design box ends -- but if that arithmetic
+     is ever wrong it is much better to see the deck sitting on the hood than to
+     have a control painted underneath a canvas that eats its clicks. That trap
+     has been paid for three times on this page already (#gl, #stage, #pchrome).
+
+     #dashcv is `inset:0` with pointer-events:auto, so placeDeck() also has to
+     CLIP it off this band -- otherwise the deck is visible and completely dead,
+     which is the exact shape of the drive-in rail bug in round 5. */
+  /* The flight readouts, out of the way while the deck is a page. Not `hidden`:
+     these fade with the rise so the state is legible on the way in and out --
+     a panel that blinks off at a threshold reads as a fault, and the deck is
+     the only control that can be half open. pointer-events go with the opacity
+     or an invisible district picker still takes clicks aimed at the deck. */
+  #cockpit #where, #cockpit #odo, #cockpit #voicebar, #cockpit #topstack {
+      transition:opacity .18s linear; }
+  #cockpit.deckup #where, #cockpit.deckup #odo,
+  #cockpit.deckup #voicebar, #cockpit.deckup #topstack {
+      opacity:0; pointer-events:none; }
+
+  #deck { position:fixed; left:0; right:0; bottom:0; z-index:8;
+          display:flex; flex-direction:column; overflow:hidden;
+          background:linear-gradient(180deg,#05070e 0,#03040a 120px);
+          border-top:1px solid color-mix(in srgb, var(--acc) 34%, transparent);
+          box-shadow:0 -18px 60px rgba(0,0,0,.75); }
+  #deck[hidden] { display:none; }
+
+  /* The rail is `flex:0 0 auto` and the body scrolls under it, so the section
+     names stay reachable at any scroll depth -- the deck is a page, and a page
+     whose navigation scrolls away is one you have to scroll back up to steer. */
+  #deckrail { flex:0 0 auto; display:flex; align-items:center; gap:4px;
+              padding:0 14px; height:34px; user-select:none;
+              border-bottom:1px solid rgba(127,138,166,.16);
+              background:rgba(4,6,12,.86); }
+  #deckrail .dtab { cursor:pointer; padding:5px 11px; border-radius:5px;
+              font:700 10px Arial; letter-spacing:.16em; color:#7f8aa6; }
+  #deckrail .dtab:hover { color:var(--cool); }
+  #deckrail .dtab.on { color:var(--acc);
+              background:color-mix(in srgb, var(--acc) 12%, transparent); }
+  #deckrail .sp { flex:1 1 auto; }
+  #deckhint { font:600 10px Arial; letter-spacing:.1em; color:#4c5568; }
+  #deckgrip { cursor:pointer; padding:5px 9px; border-radius:5px;
+              font:700 11px Arial; color:#7f8aa6;
+              border:1px solid rgba(127,138,166,.28); }
+  #deckgrip:hover { color:var(--acc); border-color:var(--acc); }
+
+  /* NO scroll-behavior:smooth HERE. A smooth scroll animates scrollTop, so
+     every `scrollTop += step` in the wheel handler reads a position that is
+     still moving and adds to a stale number -- measured as four notches of 140
+     producing 120px of travel. The rail's jump to a section asks for smooth on
+     the call itself, where it is a one-shot and cannot compound. */
+  #deckbody { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden;
+              padding:0 14px 26px; }
+  /* CENTRED, WITH A CEILING. Every block in here had its own max-width and the
+     column then sat hard against the left edge -- fine at 1280, and at 2000 it
+     reads as content that failed to load rather than content that is done.
+     The cockpit above is centred on the frame; the page under it has to be too,
+     or the two disagree about where the middle is. */
+  #deckbody > section { max-width:74em; margin:0 auto; }
+  /* ONE SECTION AT A TIME. They were anchors in one long scroll at first, and
+     the rail highlighted a name while every other section stayed on screen
+     underneath it -- reported as "all the tabs are visible", which is the right
+     complaint: a tab bar that hides nothing is a table of contents wearing
+     tabs. The wheel still scrolls whichever one is up, which is the part that
+     was asked for. */
+  #deckbody section { padding-top:16px; display:none; }
+  #deckbody section.on { display:block; }
+  #deckbody h2 { margin:0 0 3px; font:800 12px Arial; letter-spacing:.2em;
+                 color:var(--acc); }
+  /* NO PER-BLOCK max-width IN HERE. Every block used to carry its own -- 62em
+     for prose, 64em for a card, 52em for the composer -- and inside a section
+     capped at 74em that produced four different right edges within a few dozen
+     pixels of each other. Two widths that are nearly the same is worse than
+     either being wrong: it reads as a mistake rather than as a choice (the same
+     lesson the stage and the park screen's edge gaps already paid for). The
+     section owns the measure; everything in it fills the measure. */
+  #deckbody .why { margin:0 0 11px; font:600 11px/1.5 Arial; color:#6b7690; }
+
+  /* CONTROLS -- the rows that used to be painted into the swelling monitor.
+     Same two groups in the same order (screens, then actions), because the
+     keyboard's `sel` index still spans both and a list that reads differently
+     from the one the arrow keys walk is two lists. */
+  .drow { display:flex; align-items:center; gap:12px; cursor:pointer;
+          padding:9px 12px; margin-bottom:5px; border-radius:7px;
+          border:1px solid rgba(127,138,166,.2); background:rgba(255,255,255,.02); }
+  .drow:hover { border-color:var(--cool); background:rgba(45,226,230,.06); }
+  .drow.on { border-color:var(--acc);
+             background:color-mix(in srgb, var(--acc) 10%, transparent); }
+  .drow .lb { font:700 14px Arial; color:#f3ead4; flex:0 0 auto; }
+  .drow .wh { flex:1 1 auto; text-align:right; font:600 11px Arial;
+              color:#7f8aa6; }
+  /* A screen opens a page on the TV; an action posts to amp. Two different
+     consequences, so they are marked -- the caret is a thing you go to, the dot
+     is a thing you fire. */
+  .drow.scr .ic { color:var(--cool); }
+  .drow .ic { font:700 12px Arial; color:var(--acc); flex:0 0 auto; width:14px; }
+
+  /* THEME -- swatches, not a colour picker. A free-form picker on a cockpit
+     whose legibility was measured against a real encoder (0.9927 luma SSIM at
+     2000 kbps) is an invitation to pick a paint that cannot survive the
+     broadcast; a named set can be checked once and stays checked. */
+  #swatches { display:flex; flex-wrap:wrap; gap:9px; }
+  .sw { cursor:pointer; width:132px; border-radius:8px; padding:9px;
+        border:1px solid rgba(127,138,166,.24); background:rgba(255,255,255,.02); }
+  .sw:hover { border-color:#7f8aa6; }
+  .sw.on { border-color:var(--acc); box-shadow:0 0 0 1px var(--acc) inset; }
+  .sw .chips { display:flex; gap:4px; margin-bottom:7px; }
+  .sw .chips i { display:block; width:100%; height:16px; border-radius:3px; }
+  .sw .nm { font:700 11px Arial; letter-spacing:.12em; color:#f3ead4; }
+  .sw .sb { font:600 10px Arial; color:#6b7690; margin-top:2px; }
+
+  /* ACCOUNTS -- one card per service. */
+  .acct { border:1px solid rgba(127,138,166,.22); border-radius:8px;
+          padding:11px 13px; margin-bottom:10px; }
+  .acct.on { border-color:color-mix(in srgb, var(--acc) 45%, transparent); }
+  .acct .hd { display:flex; align-items:center; gap:10px; }
+  .acct .nm { font:700 12px Arial; letter-spacing:.16em; color:#f3ead4; }
+  .acct .sp { flex:1 1 auto; }
+  .acct .cx { cursor:pointer; padding:3px 10px; border-radius:5px;
+              font:700 10px Arial; letter-spacing:.12em; color:var(--cool);
+              border:1px solid color-mix(in srgb, var(--cool) 45%, transparent); }
+  .acct .cx:hover { background:var(--cool); color:#04060c; }
+  .acct .who { font:700 11px ui-monospace,Menlo,Consolas,monospace;
+               color:var(--acc); }
+  .acct .who.none { color:#5c6580; font-weight:600; }
+  .acct .sw2 { cursor:pointer; display:flex; align-items:center; gap:6px;
+               padding:3px 9px; border-radius:5px; font:700 10px Arial;
+               letter-spacing:.12em; color:#6b7690;
+               border:1px solid rgba(127,138,166,.28); }
+  .acct .sw2:before { content:"○"; }
+  .acct.on .sw2 { color:var(--acc); border-color:var(--acc); }
+  .acct.on .sw2:before { content:"●"; }
+  .acct .fld { display:flex; align-items:center; gap:9px; margin-top:8px; }
+  .acct .fld label { flex:0 0 74px; font:600 10px Arial; letter-spacing:.1em;
+                     color:#6b7690; }
+  .acct input { flex:1 1 auto; min-width:0; box-sizing:border-box;
+                border:1px solid rgba(127,138,166,.3); border-radius:5px;
+                padding:5px 8px; background:#080b14; color:#cfe6ec;
+                user-select:text;
+                font:600 11px ui-monospace,Menlo,Consolas,monospace; }
+  .acct input:focus { outline:none; border-color:var(--cool); }
+  .acct input.n { flex:0 0 84px; }
+  .acct .adv { margin-top:8px; }
+  .acct .adv > summary { cursor:pointer; font:600 10px Arial;
+                         letter-spacing:.1em; color:#5c6580; }
+  .acct .adv > summary:hover { color:var(--cool); }
+  /* THE STATUS LINE IS THE POINT OF THIS WHOLE TAB. `matched` and `added` are
+     shown separately and never summed: a page that rendered 40 comments and
+     added 0 is a quiet night, a selector that found 0 elements is a broken
+     fetch, and one number cannot say which.
+
+     NOT `.st`, which is what it was called for about ten minutes. `.st` is
+     already the district panel's arrow buttons, up at line 255 -- a GLOBAL rule
+     with a border, a background, `cursor:pointer` and `pointer-events:auto` --
+     so a status line wearing that name came out inside a box that looked
+     clickable and did nothing. Same class of mistake as binding the district
+     picker to `.pick`: a name that describes how a thing looks will be taken by
+     the next thing that looks like it. */
+  .acct .stat { margin-top:9px; font:600 10px/1.6 Arial; color:#6b7690; }
+  .acct .stat b { color:#e8e2d0; font-weight:700; }
+  .acct .stat .bad { color:var(--warn); }
+  .acct .stat .warn { color:var(--acc); }
+  #acctbar { display:flex; align-items:center; gap:10px; margin:2px 0 14px;
+             flex-wrap:wrap; }
+  #acctbar button { cursor:pointer; padding:6px 14px; border-radius:6px;
+             border:1px solid var(--acc); background:transparent;
+             color:var(--acc); font:700 11px Arial; letter-spacing:.14em; }
+  #acctbar button:disabled { opacity:.4; cursor:default; }
+  #acctnote { font:600 10px Arial; color:#6b7690; }
+  #acctcdp { display:flex; align-items:center; gap:8px; margin:0 0 14px;
+             font:600 10px Arial; letter-spacing:.1em; color:#6b7690; }
+  #acctcdp input { flex:0 0 90px; box-sizing:border-box; padding:5px 8px;
+             border:1px solid rgba(127,138,166,.3); border-radius:5px;
+             background:#080b14; color:#cfe6ec; user-select:text;
+             font:600 11px ui-monospace,Menlo,Consolas,monospace; }
+  #acctcdp input:focus { outline:none; border-color:var(--cool); }
+  #acctcdp .hint { flex:1 1 auto; letter-spacing:0; color:#5c6580;
+             font:600 10px/1.5 Arial; }
+  .acct .si { cursor:pointer; padding:3px 10px; border-radius:5px;
+              font:700 10px Arial; letter-spacing:.12em; color:#7f8aa6;
+              border:1px solid rgba(127,138,166,.3); }
+  .acct .si:hover { color:var(--acc); border-color:var(--acc); }
+  /* The one thing RAVIO cannot do for you, said where you would look for it. */
+  #acctsignin { border-left:2px solid color-mix(in srgb, var(--cool) 50%, transparent);
+                padding:8px 0 8px 12px; margin-bottom:14px;
+                font:600 11px/1.6 Arial; color:#8a94ad; }
+  #acctsignin b { color:var(--cool); }
+  #acctsignin code { font:600 11px ui-monospace,Menlo,Consolas,monospace;
+                     color:#cfe6ec; background:#080b14; padding:1px 5px;
+                     border-radius:3px; user-select:text; }
+
+  /* THE WALL */
+  #wallform { display:flex; flex-direction:column; gap:8px;
+              margin-bottom:16px; }
+  #walltext { min-height:64px; resize:vertical; border-radius:7px; padding:9px;
+              border:1px solid rgba(127,138,166,.3); background:#080b14;
+              color:#f3ead4; font:600 13px/1.5 Arial; user-select:text; }
+  #walltext:focus { outline:none; border-color:var(--cool); }
+  #wallto { display:flex; align-items:center; gap:9px; flex-wrap:wrap;
+            font:600 10px Arial; letter-spacing:.1em; color:#6b7690; }
+  #wallto .tg { cursor:pointer; display:flex; align-items:center; gap:5px;
+                padding:4px 8px; border-radius:5px;
+                border:1px solid rgba(127,138,166,.26); }
+  #wallto .tg:before { content:"○"; font:700 11px Arial; }
+  #wallto .tg.on { color:var(--acc); border-color:var(--acc); }
+  #wallto .tg.on:before { content:"●"; }
+  #wallto .sp { flex:1 1 auto; }
+  #wallpost { cursor:pointer; padding:7px 16px; border-radius:6px;
+              border:1px solid var(--acc); background:transparent;
+              color:var(--acc); font:700 11px Arial; letter-spacing:.14em; }
+  #wallpost:disabled { opacity:.4; cursor:default; }
+  #wallnote { font:600 10px Arial; color:#6b7690; min-height:13px; }
+  .post { border-left:2px solid rgba(127,138,166,.3); padding:7px 0 7px 11px;
+          margin-bottom:9px; }
+  .post .hd { display:flex; align-items:baseline; gap:8px; font:700 10px Arial;
+              letter-spacing:.1em; }
+  .post .og { color:var(--cool); }
+  .post .og.x { color:#e8e2d0; }
+  .post .og.youtube { color:#ff5a5a; }
+  .post .og.twitch { color:#a97bff; }
+  .post .au { color:#f3ead4; font:700 11px Arial; letter-spacing:0; }
+  .post .at { color:#4c5568; font:600 10px Arial; letter-spacing:0; }
+  .post .bd { font:600 13px/1.55 Arial; color:#e8e2d0; margin-top:3px;
+              user-select:text; white-space:pre-wrap; }
+  .post .mt { font:600 10px Arial; color:#5c6580; margin-top:3px; }
+  .post.ravio { border-left-color:var(--acc); }
 </style>
 
 <canvas id="gl"></canvas>
@@ -1020,12 +1388,16 @@
      order is what puts the two dials over the glass; moved above this line it
      would silently go back under them. -->
 <canvas id="dialcv"></canvas>
+<canvas id="yokecv" hidden></canvas>
 <!-- Four channels, not a flat list of 29. The two albums are ordered records,
      shuffle is the two of them dealt at random, and W.W.W. RAVIO is an hour-long
      broadcast that belongs to neither. -->
 <div id="vidchan" hidden></div>
-<input id="tvbar" spellcheck="false" autocomplete="off"
-       aria-label="address of the page on the screen">
+<div id="tvhead">
+  <input id="tvbar" spellcheck="false" autocomplete="off"
+         aria-label="address of the page on the screen">
+  <div id="tvexit" title="close the page and go back to the controls">◀ CONTROLS</div>
+</div>
 
 <!-- THE STAGE. What a gear other than D puts in the windshield. It is pinned to
      the glass above the dash lip, so the shifter that opened a scene is still
@@ -1148,7 +1520,7 @@
            placeholder="type an address" aria-label="address of the page on the drive-in screen">
     <!-- #tabnew stays INSIDE #tabbar and last: paintTabs() inserts each tab
          before it, so the button is the anchor the list grows against. -->
-    <div id="tabbar"><span id="tabnew" title="new tab">+ NEW TAB</span></div>
+    <div id="tabbar"><span id="tabvps" title="machines running on this box">⬢ MACHINES</span><div id="vpslist" hidden></div><span id="tabnew" title="new tab">+ NEW TAB</span></div>
     <div id="parknote">a reader, not a browser — it forwards no credentials,
       keeps no cookies and does not submit forms</div>
 </div>
@@ -1223,6 +1595,120 @@
 
 </div>
 
+<!-- THE DECK. After #cockpit on purpose: they share z-index 8 and #cockpit is
+     `pointer-events:none` scenery-with-holes, so document order is what decides
+     the tie. Nothing in the HUD reaches this band anyway -- the pill and the
+     district panel are pinned to the top of the WINDOW -- but a stacking order
+     that depends on nobody ever moving a panel down is not an order.
+
+     Sections are plain markup and their content is rendered from live state by
+     deckControls() / deckTheme() / deckWall(), the same way every other list on
+     this page is: the DOM is placed into what the state hands back. -->
+<div id="deck" hidden>
+  <div id="deckrail">
+    <span class="dtab on" data-sec="controls">CONTROLS</span>
+    <span class="dtab" data-sec="theme">THEME</span>
+    <span class="dtab" data-sec="wall">THE WALL</span>
+    <span class="dtab" data-sec="accounts">ACCOUNTS</span>
+    <span class="sp"></span>
+    <span id="deckhint">scroll · the dash rises</span>
+    <span id="deckgrip" title="raise or lower the deck">▲</span>
+  </div>
+  <div id="deckbody">
+    <section id="sec-controls" class="on">
+      <h2>CONTROLS</h2>
+      <p class="why">what amp publishes for this lane. ▶ opens a page on the
+        screen; ● posts to amp.</p>
+      <div id="deckrows"></div>
+    </section>
+    <section id="sec-theme">
+      <h2>THEME</h2>
+      <p class="why">the paint on the ship — instruments, road and yoke together.
+        Remembered per browser.</p>
+      <div id="swatches"></div>
+    </section>
+    <section id="sec-wall">
+      <h2>THE WALL</h2>
+      <p class="why">posts from this cockpit, and the replies they earned
+        wherever they landed.</p>
+      <div id="wallform">
+        <textarea id="walltext" spellcheck="true"
+                  placeholder="what is happening out here…"></textarea>
+        <div id="wallto">
+          <span>POST TO</span>
+          <!-- NOT <label><input type=checkbox>. A click on a label is relayed by
+               the browser as a second click on its own input, which bubbles
+               straight back into the deck's one handler and toggles the target
+               off again -- so every one of these read as a dead control that
+               flickered. The class IS the state; there is nothing for a form
+               control to hold that `.on` does not. -->
+          <span class="tg on" data-to="ravio">THE WALL</span>
+          <span class="tg" data-to="x">X</span>
+          <span class="tg" data-to="youtube">YOUTUBE</span>
+          <span class="tg" data-to="twitch">TWITCH</span>
+          <span class="sp"></span>
+          <button id="wallpost">POST</button>
+        </div>
+        <div id="wallnote"></div>
+      </div>
+      <div id="wallfeed"></div>
+    </section>
+    <section id="sec-accounts">
+      <h2>ACCOUNTS</h2>
+      <p class="why">which pages the wall reads, and how often. RAVIO drives a
+        real browser against a profile you signed into yourself — it never sees
+        a password and stores no token.</p>
+      <div id="acctsignin">
+        <b>Sign in once, by hand — press SIGN IN.</b> The fetcher opens that
+        service's login page in the browser it drives and gets out of the way.
+        You type into a real Chrome window; the session stays in that profile
+        and no credential passes through RAVIO. Then press CONNECT.
+        <br><b>Why not just use your own Chrome?</b> Chrome refuses to open a
+        debugging port on the default profile —
+        <i>“DevTools remote debugging requires a non-default data directory”</i>
+        — deliberately, because an open port lets anything local read that
+        profile's cookies. So the port below can only ever point at a profile
+        that is <i>not</i> the one holding your logins.
+        <br><b>The port is still useful</b> — it gets you a window you can
+        watch the fetcher work in. <b>Set the port here FIRST:</b> a profile
+        takes exactly one Chrome, so while the fetcher's own browser is on it
+        yours cannot start (<i>“SingletonLock: File exists”</i>). Setting the
+        port makes the fetcher let go of it. Then
+        <code>tools/social_fetch.py --browser</code> — use that rather than
+        launching Chrome yourself: agent-browser writes the profile with its own
+        newer Chrome, and opening it with the system one is a downgrade that
+        resets the profile and crashes <i>after</i> the port is already up.
+        <br><b>Then start it:</b> <code>tools/social_fetch.py</code> to stay up,
+        or <code>--once</code> for a single pass.
+        <br><b>Use an account you can afford to lose.</b> This is automation
+        against services whose terms do not invite it, and it should not be the
+        account that carries the broadcast.
+        <br><b>Measured caveat, for the no-port route only:</b> agent-browser
+        runs one browser per machine, so while the fetcher is up any other
+        agent-browser command lands in the same window. The fetcher refuses to
+        read a browser on a different profile — what it found there would be
+        someone else's account — but it cannot tell that you are sharing its
+        own. Setting the port above avoids all of this.
+      </div>
+      <div id="acctcdp">
+        <span>YOUR CHROME · PORT</span>
+        <input id="cdpport" spellcheck="false" placeholder="none">
+        <span class="hint">Set this and the fetcher drives the browser you are
+          already signed into, instead of a profile nobody has ever logged
+          into. Start Chrome once with
+          <code>--remote-debugging-port=9223</code> and put 9223 here. Leave it
+          empty to use the fetcher's own profile.</span>
+      </div>
+      <div id="acctbar">
+        <button id="acctsave">SAVE</button>
+        <button id="acctnow">FETCH NOW</button>
+        <span id="acctnote"></span>
+      </div>
+      <div id="acctlist"></div>
+    </section>
+  </div>
+</div>
+
 <div id="read">
   <div id="readbox">
     <div id="readhd">
@@ -1250,7 +1736,9 @@ import { makeStars, makePlanets, makeWarp } from './space.js';
 import { drawDash, drawDials, tvRect, hitTest, sourceRect, lerpRect, drawMorph, monRows,
          PANEL as MORPH_PANEL, DESIGN, pillRect, mirrorRect,
          mirrorClear, mirrorPersp, MIRROR, GEARS, stageRect, dashClip,
-         hoodDepth, dashReach, parkRect, hoodYAt } from './dash.js';
+         hoodDepth, dashReach, parkRect, hoodYAt, wheelRect, monBezel,
+         deckTop, setDeckRise, DECK, P as PALETTE } from './dash.js';
+import { makeYoke } from './yoke3d.js';
 import { makeCrawl } from './crawl.js';
 
 // ---------------------------------------------------------------------------
@@ -1471,6 +1959,10 @@ async function poll() {
         if (prefs.ship) { ship.x = prefs.ship.x || 0; ship.y = prefs.ship.y || 0; }
         if (prefs.look) cockpit.lookTarget = 1;
         if (prefs.tube) cockpit.tube = prefs.tube;
+        // Quietly: applyTheme() saves by default, and a restore that writes
+        // back into the record it is reading from is the same shape as the
+        // save-before-restore that erased the drive-in's tabs.
+        if (prefs.theme) applyTheme(prefs.theme, true);
         // Restored on purpose: somebody who muted this yesterday did not
         // consent to it talking again today because the page reloaded.
         if (prefs.muted) setMuted(true);
@@ -1691,7 +2183,7 @@ let adKey = '';
 // --- ship ------------------------------------------------------------------
 // The player's offset INSIDE the corridor. The corridor's own shape is the
 // work's; this is the pilot's.
-const ship = { x: 0, y: 0, vx: 0, vy: 0, roll: 0, boost: 0 };
+const ship = { x: 0, y: 0, vx: 0, vy: 0, roll: 0, pitch: 0, boost: 0 };
 // What the DRIVE dial is actually showing, written by frame(). See __ravio().
 let lastSpeed = 0;
 // `look` 0..1 pans the pilot's eye down into the cockpit. The 3D camera tilts
@@ -1864,6 +2356,11 @@ function savePrefs() {
       // stream this cockpit is meant for reloads more often than it starts.
       gear,
       tabs: tabsSave(),
+      // The paint. Not the deck's rise with it: that is where your eyes are
+      // right now, not a choice about the ship, and a cockpit that reopened
+      // half-way into a page you had finished reading would be restoring a
+      // posture rather than a preference.
+      theme: themeId,
       at: Date.now(),
     }));
   } catch (e) { /* private mode, quota -- never worth breaking flight over */ }
@@ -2011,6 +2508,22 @@ function scrollableUnder(node) {
 
 addEventListener('wheel', ev => {
   if (reading !== null) return;          // the reading pane scrolls itself
+  // LEANED IN, THE WHEEL BELONGS TO THE DECK. Scrubbing the road is what the
+  // wheel does while you are flying it; once you have leaned into the dashboard
+  // you are reading a page, and a page whose scroll flies the vehicle instead
+  // is not a page. The gear is the same one `look` runs under, so there is no
+  // state where the deck is open and the wheel is still driving.
+  //
+  // A panel that owns its own scroll still wins -- but only if it is NOT part
+  // of the deck: #deckbody is scrollable, and letting it fall through here
+  // would let the body scroll natively and leave the rise with nothing to
+  // drive it. deckWheel() handles both ends, so the deck is routed whole.
+  if (deckActive()) {
+    const sc = scrollableUnder(ev.target);
+    if (sc && !deckEl().contains(sc)) return;
+    deckWheel(ev);
+    return;
+  }
   if (scrollableUnder(ev.target)) return;
   ev.preventDefault();
   // Wheel up is PageUp: forward, toward the head. The two controls must never
@@ -2018,7 +2531,15 @@ addEventListener('wheel', ev => {
   // Calibrated against the road, not against feel: one notch should be about
   // one milepost, because one milepost is one sign and "scroll to the next
   // sign" is the thing a hand is actually trying to do. Measured 0.6 at 3.2.
-  const mag = Math.min(9, 5.5 + Math.abs(ev.deltaY) / 120);
+  //
+  // HALVED on request. One notch being one sign is the right thing to calibrate
+  // against, but it is the wrong amount for the hand that is actually on the
+  // wheel: you scroll it while READING the signs, and a sign per click walks
+  // you past the one you were looking at. Kept as a factor on the calibration
+  // above rather than as two new numbers, so the note still describes the shape
+  // and the thing it was measured against is still visible.
+  const NOTCH = 0.5;
+  const mag = Math.min(9, 5.5 + Math.abs(ev.deltaY) / 120) * NOTCH;
   scrubWheel += (ev.deltaY < 0 ? 1 : -1) * mag;
 }, { passive: false });
 
@@ -2089,6 +2610,74 @@ async function fireSelected() {
   setTimeout(() => { cockpit.result = null; }, 6000);
   loadControls();
 }
+// ESCAPE, AS A LADDER. One key, and it always closes the innermost thing that
+// is open -- tape, then picker, then a page on the screen, then the deck --
+// rather than being a different control in each state. Returns whether it
+// consumed the press, because the in-frame copy (see tvBindKeys) has to know
+// whether to let the page have it.
+//
+// The page-on-the-screen rung lands on the CONTROLS, not on the road: that is
+// the `traaviis.com` label's rule and the same one #tvexit follows. The rung
+// after it is the one that leaves.
+// OUT OF THE PAGE AND ON TO THE CONTROLS -- not out to the road. This is the
+// `traaviis.com` label's action, verbatim, and for the label's stated reason:
+// it is a DESTINATION, and clearing `cockpit.tv` is the load-bearing half.
+// Leaving the page remembered is what makes `V` bring it back, which is right
+// for `V` and exactly wrong here: the complaint this answers is that leaning
+// back in returned the page instead of the deck.
+//
+// One function, two callers -- #tvexit and Escape's first rung. A button and a
+// key that mean the same thing have to BE the same thing, or they drift.
+function toControls() {
+  cockpit.tv = null;
+  cockpit.lookTarget = 1;
+  deckWant = 1;              // and OPEN, not a peek: you asked for the controls
+  deckShow('controls');
+  queueSave();
+}
+
+function escapeOut() {
+  if (tapeOpen) { closeTape(); return true; }
+  if (pickerMode) { closePicker(); return true; }
+  if (cockpit.tv) { toControls(); return true; }
+  if (deckWant > 0 || cockpit.lookTarget > 0.5) {
+    // Out of the dash in one press, not down a rung to the peek. A second Esc
+    // to finish leaving is a control that behaves differently the second time
+    // you use it for no reason the viewer can see.
+    deckWant = 0;
+    cockpit.lookTarget = 0;
+    queueSave();
+    return true;
+  }
+  return false;
+}
+
+// THE PAGE TAKES THE KEYBOARD THE MOMENT YOU CLICK INTO IT. An iframe's
+// keydowns go to ITS document, and nothing bubbles across the boundary -- so
+// every key in this handler, Escape included, was dead from the first click on
+// the console. Reported exactly that way: "it doesn't work on the tv screen
+// after it has been opened".
+//
+// These pages are proxied precisely so they are same-origin, which is what
+// makes this possible at all: the listener goes on the framed document itself.
+// Bound from the frame loop rather than from `onload`, because `onload` is
+// already spoken for by aimConsole and a hash-only move fires no load event;
+// the marker makes it idempotent, and a new document arrives without one, so a
+// navigation re-binds for free.
+function tvBindKeys(tv) {
+  try {
+    const w = tv.contentWindow;
+    if (!w || w.__ravioKeys) return;
+    const d = w.document;
+    if (!d) return;
+    w.__ravioKeys = true;
+    d.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape') return;      // the page owns everything else
+      if (escapeOut()) ev.preventDefault();
+    });
+  } catch (e) { /* off-origin: not ours to listen to */ }
+}
+
 const keys = new Set();
 addEventListener('keydown', e => {
   const kk = e.key.toLowerCase();
@@ -2135,7 +2724,7 @@ addEventListener('keydown', e => {
   if (k === 'g') cycleGear(e.shiftKey ? -1 : +1);
   // The left mirror, without hunting for a 290px housing with the pointer.
   if (k === 'k') camToggle();
-  if (kk === 'escape' && tapeOpen) closeTape();
+  if (kk === 'escape') { if (escapeOut()) e.preventDefault(); return; }
   // Step to the next thing that ACTUALLY HAPPENED, not to the next milepost.
   // Measured on the live journal: 854 of 1080 rows are quiet (§8), so "next
   // milepost" is four times out of five a walk to another blank sign. This is
@@ -2198,6 +2787,10 @@ function flyShip(dt) {
     // rather than a timer that can disagree with it.
     const lean = gear === 'P' ? Math.max(-1, Math.min(1, (wx - ship.x) / 90)) : 0;
     ship.roll += (lean * 0.26 - ship.roll) * Math.min(1, dt * 3);
+    // Levels off with everything else. A yoke left pulled back while parked is
+    // a control reporting an input that the same branch has just stopped
+    // reading, which is invariant 1 in miniature.
+    ship.pitch += (0 - ship.pitch) * Math.min(1, dt * 3);
     return;
   }
   let tx = 0, ty = 0;
@@ -2223,6 +2816,14 @@ function flyShip(dt) {
   if (Math.abs(ship.x) > lim) { ship.x += (Math.sign(ship.x)*lim - ship.x) * 4 * dt; }
   ship.y = Math.max(-70, Math.min(120, ship.y));
   ship.roll += (-tx * 0.28 - ship.roll) * Math.min(1, dt * 5);
+  // The other axis, off the SAME `ty` that flies the ship -- keys and the
+  // sky-drag both, already summed and clamped above. Pull back to climb, which
+  // is the way round every stick in an aircraft works and the way round `ty`
+  // already means: W and ArrowUp are +1 and they take the ship up.
+  //
+  // Eased at the same rate as the roll. Two controls on one yoke settling at
+  // different speeds reads as one of them being broken.
+  ship.pitch += (ty * 0.28 - ship.pitch) * Math.min(1, dt * 5);
 }
 
 // --- soak instrumentation --------------------------------------------------
@@ -2383,6 +2984,63 @@ function panelTarget() {
 function tvShowing() {
   return (cockpit.tv && cockpit.look > 0.35) ? cockpit.tv : null;
 }
+
+// --- the yoke's own surface -------------------------------------------------
+// Built on first use rather than at load: a second WebGL context is a thing the
+// browser can decline, and asking for one before there is anything to draw would
+// turn a refusal into a blank cockpit instead of a flat wheel. `yoke3d` stays
+// null if it fails and drawDash paints the canvas yoke as it always did.
+let yoke3d = null, yokeTried = false;
+
+function placeYoke(dc) {
+  const el = document.getElementById('yokecv');
+  if (!el || !dc || !dc.width) return;
+  if (!yokeTried) { yokeTried = true; yoke3d = makeYoke(el, PALETTE); }
+  if (!yoke3d) { el.hidden = true; return; }
+  const pr = dc.width / innerWidth;
+  const r = wheelRect(cockpit.look, dc.width, dc.height, !!tvShowing());
+  const x = r.x / pr, y = r.y / pr, w = r.w / pr, h = r.h / pr;
+  if (w < 8 || y > innerHeight || y + h < 0) { el.hidden = true; return; }
+  el.hidden = false;
+  el.style.left = x + 'px'; el.style.top = y + 'px';
+  el.style.width = w + 'px'; el.style.height = h + 'px';
+
+  // THE PANEL IS ABOVE THIS AND UNDERNEATH IT. The monitor grows down the
+  // console and is painted on #dashcv, which this canvas sits on top of -- the
+  // same trap the dials fell into -- so the part it covers has to be given
+  // away. What it covers is an L, and getting that wrong is what made the
+  // wheel vanish on the way out of a lean.
+  //
+  // The panel's rect does not shrink toward the middle as `look` falls: its
+  // width comes in from the right while its BOTTOM travels DOWN (measured:
+  // x 150..1770 y..898 at full lean, x 309..1108 y..1013 at 0.21). So there is
+  // a stretch where it reaches only into this square's left edge while its
+  // bottom is far below the top -- and a full-width inset from the top then
+  // hid 231 design px of yoke for an overlap that clipped one corner. It read
+  // as the wheel disappearing as the controls closed.
+  //
+  // The panel always extends past this square's top and left (it is anchored
+  // to the frame and this square is low and to the right), so the covered
+  // region is always the top-left corner and the visible region is always an
+  // L. Six points describe it, and it degenerates to the inset case by itself
+  // when the panel spans the whole width.
+  const m = monBezel(sourceRect('monitor', null, {
+    look: cockpit.look, gauges: gaugesFor(cockpit.lane), screens: cockpit.screens,
+    actions: cockpit.actions, tv: tvShowing() }), 2);
+  const s = dc.width / DESIGN.w;
+  const ty = dc.height - DESIGN.h * s - (tvShowing() ? 0 : cockpit.look * (dc.height * 0.17));
+  const px = Math.max(0, Math.min(w, (m.x + m.w) * s / pr - x));
+  const py = Math.max(0, Math.min(h, (ty + (m.y + m.h) * s) / pr - y));
+  const f = n => n.toFixed(1) + 'px';
+  const want = (px < 0.5 || py < 0.5) ? 'none'
+    : 'polygon(' + f(px) + ' 0, ' + f(w) + ' 0, ' + f(w) + ' ' + f(h) + ', '
+      + '0 ' + f(h) + ', 0 ' + f(py) + ', ' + f(px) + ' ' + f(py) + ')';
+  if (el.dataset.clip !== want) { el.dataset.clip = want; el.style.clipPath = want; }
+
+  yoke3d.render(-ship.roll * 2.4, ship.pitch * 1.55, w, h);
+}
+
+window.__yoke3d = () => yoke3d ? yoke3d.stats() : null;
 
 // VOICE ON / STATUS hang under the milepost box, so where they go is a question
 // about that box and not a number. It used to be two hard-coded tops -- 112
@@ -2934,6 +3592,25 @@ function frame(now) {
   // pinned to.
   const lookWant = (reading !== null && readSource !== 'dash') ? 0 : cockpit.lookTarget;
   cockpit.look += (lookWant - cockpit.look) * Math.min(1, dt * 4);
+  // The deck rises on the SAME rate as the lean, because it is the same
+  // movement: the dash going up is the band opening, and two eases at different
+  // speeds would show as the deck's top edge sliding against the dash's bottom.
+  // Forced shut wherever the deck cannot be (placeDeck decides that once, and
+  // this reads its answer rather than re-deriving the gate).
+  deckT += ((deckActive() ? deckWant : 0) - deckT) * Math.min(1, dt * 4);
+  if (deckT < 0.0005) deckT = 0;
+  // PUBLISHED BEFORE ANYTHING ASKS FOR GEOMETRY. dash.js holds the rise as
+  // module state so that its ten design-to-client conversions cannot each keep
+  // their own copy (see setDeckRise there); this is the one call that sets it,
+  // and it is here rather than in placeDeck because the mirrors, the stage, the
+  // TV and the hit test all read it and placeDeck runs after every one of them.
+  setDeckRise(deckT);
+  // The flight readouts belong to flying. The dash rides up as the deck opens
+  // and carries the mirrors and the tube rack through panels that are pinned to
+  // the window and cannot yield -- so past the point where the deck is a page
+  // rather than a peek, the district, the odometer and the voice controls step
+  // aside, exactly as they already do for a scene or an open web page.
+  document.getElementById('cockpit').classList.toggle('deckup', deckT > 0.35);
 
   if (!noGL) renderer.render(scene, camera);
 
@@ -2991,6 +3668,10 @@ function frame(now) {
   const dst = {
     look: cockpit.look,
     roll: -ship.roll * 2.4,
+    // Less gain than the roll on purpose: the roll is read as a rotation and
+    // reads clearly at 38 degrees, but the pitch is read as FORESHORTENING, and
+    // past about 25 the face turns edge-on and the horn on it goes to a line.
+    pitch: ship.pitch * 1.55,
     milepost: Math.round(shipM),
     speed, backlog: (world && world.backlog) || 0,
     speedNorm: Math.min(1, speed / 30),
@@ -3016,9 +3697,13 @@ function frame(now) {
     // glass is transformed from it, which is the only reason the two stay one
     // object while you push it around.
     mirTilt: { left: mirTilt.left.now, right: mirTilt.right.now },
+    // Whether the mesh is up. drawDash skips its own yoke when it is, so the
+    // two never paint the same object at the same coordinates.
+    yoke3d: !!yoke3d,
     gear, gearT,
   };
   drawDash(dctx, dc.width, dc.height, dst);
+  placeYoke(dc);
   // The same state object, not a second one assembled alongside it: the dials
   // read `evidence`, `speedNorm`, `look`, `tv` and the hover, and a layer that
   // built its own copy would be one edit away from painting a different lean or
@@ -3026,6 +3711,10 @@ function frame(now) {
   const di = document.getElementById('dialcv');
   drawDials(di.getContext('2d'), di.width, di.height, dst);
   placeStage(dc);
+  // AFTER placeStage, and that is load-bearing. Both write #dashcv's clipPath;
+  // placeStage owns it out of D (the hood silhouette) and the deck owns it in D
+  // (the band), so whichever runs second must be the one whose turn it is.
+  placeDeck(dc);
   document.getElementById('mp').textContent = Math.round(shipM).toLocaleString();
   if (tapeOpen) paintTape();
 }
@@ -3334,7 +4023,7 @@ function placeTv(dc) {
     // scripts keep running -- which for a console that polls its own state is
     // the point: it is current when you come back rather than a minute stale.
     if (!tv.hidden) tv.hidden = true;
-    bar.style.display = 'none';
+    document.getElementById('tvhead').style.display = 'none';
     return;
   }
   const aim = cockpit.tv.url + '|' + (cockpit.tv.lane || '') + '|' + (cockpit.tv.tab || '');
@@ -3357,6 +4046,8 @@ function placeTv(dc) {
       // read is a better place to come back to than the front page.
       if (loc && loc.origin === location.origin && loc.href !== 'about:blank')
         tvSeen.set(key, { at: loc.pathname + loc.search + loc.hash, aim });
+      // Same access, same try/catch, one more thing to do with it.
+      tvBindKeys(tv);
     } catch (e) { /* off-origin: keep whatever we last saw */ }
   }
   // `tvForce` is set when you PICK a screen, and it exists for the case where
@@ -3420,12 +4111,17 @@ function placeTv(dc) {
   // lean the screen starts above the frame, and an address bar you cannot see
   // is not an address bar. Clamped, it lies over the page's own top edge,
   // which is why it does not take the pointer.
-  const BAR_H = 26;
-  const bx = r.x / pr, bw = r.w / pr, bt = r.y / pr;
-  bar.style.display = 'block';
-  bar.style.left = bx + 'px';
-  bar.style.width = bw + 'px';
-  bar.style.top = Math.max(0, bt - BAR_H) + 'px';
+  // ONE BOX PLACED, and the flex row inside it decides the rest. The address
+  // and the way out used to be positioned here individually, with the bar's
+  // width computed as the frame's width minus the button's measured
+  // offsetWidth minus a guessed gap -- layout done in JavaScript, and it showed
+  // as a notch of scene between the two.
+  const BAR_H = 34;
+  const head = document.getElementById('tvhead');
+  head.style.display = 'flex';
+  head.style.left = (r.x / pr) + 'px';
+  head.style.width = (r.w / pr) + 'px';
+  head.style.top = Math.max(0, r.y / pr - BAR_H) + 'px';
   // NEVER while you are typing in it. This runs every frame, so writing the
   // frame's address into the field unconditionally would overwrite each
   // keystroke as it landed and the bar could not be edited at all.
@@ -3473,6 +4169,8 @@ document.getElementById('tvbar').addEventListener('keydown', e => {
 // common case is replacing it, not editing one character of it.
 document.getElementById('tvbar').addEventListener('focus', e => e.target.select());
 
+document.getElementById('tvexit').addEventListener('click', toControls);
+
 // Ratings for whichever lane is SELECTED, falling back to the console's own
 // when nothing is picked. A lane outside the current district has no live
 // ratings, so it returns empty rather than borrowing another lane's.
@@ -3488,6 +4186,11 @@ window.__ravio = () => ({
   shownGauges: Object.fromEntries(Object.entries(gaugesFor(cockpit.lane))
     .map(([k, v]) => [k, v && v.value])),
   speed: +lastSpeed.toFixed(1), boost: +ship.boost.toFixed(2),
+  // The yoke is painted on canvas, so the only other way to check that a
+  // control moved is to re-derive its formula in the test and compare the
+  // arithmetic with itself. Both axes, as the dash is handed them.
+  yoke: { roll: +(-ship.roll * 2.4).toFixed(3),
+          pitch: +(ship.pitch * 1.55).toFixed(3) },
   baseSpeed: (world && world.car && world.car.speed_u) || null,
   frames, drive, baseM, journal: journal.size, ship: { x: +ship.x.toFixed(1), y: +ship.y.toFixed(1) },
   size: { w: lastW, h: lastH }, steer: steer(), altitude: +altitude.toFixed(1),
@@ -4795,6 +5498,11 @@ async function loadControls() {
     // the bridge needs the body amp published, not one invented here
     cockpit.actions.forEach((a, i) => { a.body = (d.actions[i] || {}).body; });
     cockpit.sel = Math.min(cockpit.sel, Math.max(0, cockpit.actions.length - 1));
+    // The rows are DOM now, so they have to be re-rendered when the list they
+    // are a rendering OF changes. The canvas version got this for free by being
+    // repainted every frame -- which is the trade a DOM list makes, and the one
+    // thing it is easy to forget on the poll that runs every 15 seconds.
+    deckControls();
   } catch (e) { /* controls are optional; flight is not */ }
 }
 setInterval(loadControls, 15000); loadControls();
@@ -5667,6 +6375,761 @@ window.__snd = () => ({
   savedSnd: prefs ? prefs.snd : null,
 });
 
+// ============================================================================
+// THE DECK -- the dashboard as a page.
+//
+// Leaning in used to swell the monitor across the windshield. It does not any
+// more (see dash.js's monRect): the screen keeps its bezel and the CONTENT went
+// down here, into the band the lean was already opening under the dash.
+//
+// Two values, and the split matters. `cockpit.look` is the lean, and it opens
+// the PEEK -- 17% of the frame, enough to see that there is a page down there.
+// `deckWant`/`deckT` is the rise, driven by the wheel, and it is what turns the
+// band into something you can read. Deriving the rise from the body's scrollTop
+// instead would be a loop: the rise changes the body's height, which changes
+// what scrollTop means, which changes the rise.
+// ----------------------------------------------------------------------------
+let deckWant = 0, deckT = 0;
+const deckEl = () => document.getElementById('deck');
+const deckBody = () => document.getElementById('deckbody');
+
+// The deck belongs to the cockpit, not to the scenes. Out of D the frame is
+// spent on a scene pinned to stageRect(); in a reading pane or behind a page on
+// the TV there is already something to read. Same gate `look` itself runs under.
+function deckActive() {
+  return driving() && reading === null && !tvShowing() && cockpit.look > 0.02;
+}
+
+// ONE SECTION SHOWING, and the scroll reset with it. Leaving scrollTop where
+// the last section left it lands you part-way down a shorter one, which reads
+// as a section that opened already scrolled -- and on a section shorter than
+// the band, as a section that opened blank.
+function deckShow(id) {
+  for (const t of document.querySelectorAll('.dtab'))
+    t.classList.toggle('on', t.dataset.sec === id);
+  for (const sec of document.querySelectorAll('#deckbody section'))
+    sec.classList.toggle('on', sec.id === 'sec-' + id);
+  deckBody().scrollTop = 0;
+}
+
+// Raise, then scroll. A hero that is only a peek has to become a page before
+// scrolling it means anything, so the first notches spend themselves on the
+// rise and everything after that is an ordinary document scroll -- and on the
+// way back up the deck only lowers once its content is at the top, or you could
+// close the page out from under the paragraph you were reading.
+function deckWheel(ev) {
+  ev.preventDefault();
+  const body = deckBody();
+  const down = ev.deltaY > 0;
+  // Clamped, because a trackpad's fling arrives as one 900px delta and would
+  // otherwise take the whole travel in a single event -- which reads as a jump,
+  // not a rise. Same lesson as the odometer's scrub: the value was never the
+  // problem, the derivative was.
+  const step = Math.min(140, Math.max(12, Math.abs(ev.deltaY)));
+  if (down && deckWant < 1) { deckWant = Math.min(1, deckWant + step / 420); return; }
+  if (!down && body.scrollTop <= 0.5 && deckWant > 0) {
+    deckWant = Math.max(0, deckWant - step / 420); return;
+  }
+  body.scrollTop += down ? step : -step;
+}
+
+// Placed off deckTop(), which is dashLift() and nothing else -- see dash.js.
+// Everything here is in CLIENT pixels: `dc` is the canvas backing store, which
+// on a 2x display is twice the size of the frame the DOM is laid out in.
+function placeDeck(dc) {
+  const el = deckEl();
+  if (!el) return;
+  const live = deckActive();
+  if (!live) { deckWant = 0; }
+  if (!dc || !dc.width) { el.hidden = true; return; }
+  const pr = dc.width / innerWidth;
+  const top = deckTop(live ? cockpit.look : 0, dc.height, tvShowing()) / pr;
+  const h = innerHeight - top;
+  // Below this it is a stripe, not a surface -- the rail alone is 34px and a
+  // section header under a sliver reads as a rendering fault. It also covers
+  // the whole way out: the deck folds shut as the lean eases rather than
+  // vanishing at frame one, which is the same thing placePark() learned.
+  if (h < 40) { el.hidden = true; deckClip(dc, pr, innerHeight); return; }
+  el.hidden = false;
+  el.style.top = top.toFixed(1) + 'px';
+  deckClip(dc, pr, top);
+}
+
+// #dashcv IS THE COCKPIT'S HIT SURFACE, `inset:0` and pointer-events:auto, so
+// the deck is drawn over a canvas that eats every click aimed at it. Clipping
+// the canvas off this band is what makes the rows down here clickable at all --
+// visible-and-dead is the exact failure the drive-in rail had, and #stage and
+// #gl before it.
+//
+// placeStage() already writes clipPath out of D (the hood silhouette). This one
+// only runs IN D, where that path is empty, so the two never fight over the
+// property -- and it publishes through the same `dataset.clip` cache so a frame
+// that changes nothing writes nothing.
+function deckClip(dc, pr, topPx) {
+  if (!driving()) return;
+  const di = document.getElementById('dialcv');
+  const want = topPx >= innerHeight - 0.5
+    ? '' : 'inset(0 0 ' + (innerHeight - topPx).toFixed(1) + 'px 0)';
+  if (dc.dataset.clip !== want) { dc.dataset.clip = want; dc.style.clipPath = want; }
+  if (di.dataset.clip !== want) { di.dataset.clip = want; di.style.clipPath = want; }
+}
+
+// ---- CONTROLS ---------------------------------------------------------------
+// The same rows drawMonitor() used to paint, in the same order, off the same
+// two arrays -- screens first, then actions, because `cockpit.sel` still spans
+// both and the arrow keys still walk it. A list that read differently from the
+// one the keyboard walks would be two lists wearing one index.
+function deckControls() {
+  const host = document.getElementById('deckrows');
+  if (!host) return;
+  const scr = cockpit.screens || [], acts = cockpit.actions || [];
+  const rows = scr.concat(acts);
+  if (!rows.length) {
+    host.dataset.sig = '';
+    host.innerHTML = '<p class="why">' + (cockpit.controlsWhy
+      ? esc(cockpit.controlsWhy)
+      : 'nothing published for this lane yet.') + '</p>';
+    return;
+  }
+  // SAME RULE AS ACCOUNTS. loadControls() runs every 15 s and used to rewrite
+  // this list unconditionally; a click that lands just after lands on a
+  // detached row and silently does nothing. There is nothing to type in here,
+  // so the whole list can be skipped when it has not changed -- which is nearly
+  // always, since a lane's controls are stable for hours at a time.
+  const sig = rows.map((r, i) => (r.id || r.label) + '|' + (i === cockpit.sel))
+                  .join('~');
+  if (host.dataset.sig === sig) return;
+  host.dataset.sig = sig;
+  host.innerHTML = rows.map((r, i) => {
+    // SCREENS AND ACTIONS READ DIFFERENTLY because they do different things: a
+    // screen puts a page on the TV, an action posts to amp. loadControls()
+    // already drops every action amp published without a `post` route, so
+    // everything in the second group really does fire -- there is no third,
+    // dashed kind down here, and inventing a style for one would describe a
+    // state this list cannot be in.
+    const isScreen = i < scr.length;
+    return '<div class="drow' + (i === cockpit.sel ? ' on' : '')
+      + (isScreen ? ' scr' : '') + '" data-i="' + i + '">'
+      + '<span class="ic">' + (isScreen ? '▶' : '●') + '</span>'
+      + '<span class="lb">' + esc(r.label || r.id || '—') + '</span>'
+      + '<span class="wh">' + esc(r.why || r.sub || '') + '</span></div>';
+  }).join('');
+}
+
+// ---- THEME ------------------------------------------------------------------
+// Named sets, not a picker. Every surface on this cockpit was measured against
+// a real encoder once (§6.3, 0.9927 luma SSIM at 2000 kbps) and a free-form
+// colour wheel hands the viewer a way to pick a paint that cannot survive the
+// broadcast. Four colours each, because four is what the ship is actually made
+// of: the accent everything is lettered in, the rim it is trimmed with, the
+// cool the road and the live readings are drawn in, and the warn.
+// `panel`/`panel2` are the HOOD -- the gradient the whole lower dash is filled
+// with. Left out of the first pass and it showed: an ION cockpit with an amber
+// hood read as a repaint that had failed half way rather than as a colour
+// scheme. They are much darker than the accent on purpose; the hood is the one
+// surface with text on top of it everywhere.
+const THEMES = [
+  { id: 'amber',  name: 'AMBER',  sub: 'the factory paint',
+    acc: '#F2C14E', rim: '#C8862A', cool: '#2DE2E6', warn: '#FF5A3C',
+    panel: '#140f08', panel2: '#241a10',
+    road: [0x1a2340, 0x27508c, 0x2DE2E6, 0xffd47a] },
+  { id: 'ion',    name: 'ION',    sub: 'cold, high altitude',
+    acc: '#8FD8FF', rim: '#3E7FA8', cool: '#B9FF6A', warn: '#FF7A9C',
+    panel: '#08111c', panel2: '#0f2133',
+    road: [0x121b2e, 0x1e4470, 0x8FD8FF, 0xd7ecff] },
+  { id: 'ember',  name: 'EMBER',  sub: 'running hot',
+    acc: '#FF9E4A', rim: '#A8471C', cool: '#FFD08A', warn: '#FF3B2F',
+    panel: '#190a06', panel2: '#2e130a',
+    road: [0x241426, 0x6a2a2f, 0xFF9E4A, 0xffc98a] },
+  { id: 'orchid', name: 'ORCHID', sub: 'the late show',
+    acc: '#E88CFF', rim: '#8A3FA8', cool: '#5CE1C4', warn: '#FF5A8A',
+    panel: '#140a1c', panel2: '#231433',
+    road: [0x1b1430, 0x452a7a, 0xE88CFF, 0xf0d0ff] },
+  { id: 'signal', name: 'SIGNAL', sub: 'maximum contrast',
+    acc: '#FFFFFF', rim: '#8A93A8', cool: '#7CFF5A', warn: '#FF4040',
+    panel: '#0b0d12', panel2: '#181c24',
+    road: [0x14181f, 0x2c3440, 0xFFFFFF, 0xd8dde6] },
+];
+let themeId = 'amber';
+
+// ONE CHOICE, EVERY SURFACE. The DOM chrome reads CSS variables, the painted
+// instruments read dash.js's `P`, the road reads three.js materials and the
+// yoke is a mesh on its own context -- four different things holding the same
+// colour, which is exactly why applying a theme has to be one function. A
+// palette applied to three of the four is not a theme, it is a mismatch.
+function applyTheme(id, quiet) {
+  const t = THEMES.find(x => x.id === id) || THEMES[0];
+  themeId = t.id;
+  const r = document.documentElement.style;
+  r.setProperty('--acc', t.acc); r.setProperty('--rim', t.rim);
+  r.setProperty('--cool', t.cool); r.setProperty('--warn', t.warn);
+  // `P` is a live object every draw call reads through, so assigning into it
+  // repaints the canvas on the next frame with no invalidation to forget.
+  PALETTE.accent = t.acc; PALETTE.rim = t.rim;
+  PALETTE.cool = t.cool; PALETTE.warn = t.warn;
+  PALETTE.panel = t.panel; PALETTE.panel2 = t.panel2;
+  // The road: deck, inner lane, the two edge lines, and the centre dashes. The
+  // edge lines are one colour in the list because they are one line painted
+  // twice -- see the two makeRibbon calls that build them.
+  if (ribbons[0]) ribbons[0].mesh.material.color.setHex(t.road[0]);
+  if (ribbons[1]) ribbons[1].mesh.material.color.setHex(t.road[1]);
+  if (ribbons[2]) ribbons[2].mesh.material.color.setHex(t.road[2]);
+  if (ribbons[3]) ribbons[3].mesh.material.color.setHex(t.road[2]);
+  dashMat.color.setHex(t.road[3]);
+  // The yoke is a SECOND WebGL context; retint() repaints its materials and
+  // redraws the horn rather than rebuilding, because on this page the context
+  // is the expensive part and dropping one to change a colour would be a
+  // measurable stall for a preference.
+  if (yoke3d && yoke3d.retint) yoke3d.retint(PALETTE);
+  // The billboards are baked textures: a sign's face is painted once per
+  // milepost and cached, so it keeps the old paint until it is repainted. Same
+  // invalidation the lane switch already uses.
+  for (const b of boards) b.m = null;
+  deckTheme();
+  if (!quiet) queueSave();
+}
+
+function deckTheme() {
+  const host = document.getElementById('swatches');
+  if (!host) return;
+  host.innerHTML = THEMES.map(t =>
+    '<div class="sw' + (t.id === themeId ? ' on' : '') + '" data-t="' + t.id + '">'
+    + '<div class="chips">'
+    + ['acc', 'rim', 'cool', 'warn'].map(k =>
+        '<i style="background:' + t[k] + '"></i>').join('')
+    + '</div><div class="nm">' + t.name + '</div>'
+    + '<div class="sb">' + esc(t.sub) + '</div></div>').join('');
+}
+
+// ---- THE WALL ---------------------------------------------------------------
+// Posts made here, and whatever they earned wherever they landed, in one list.
+//
+// KEYED ON `origin|id`, always. A message has no globally unique id -- YouTube's
+// and Twitch's ids collide with each other's namespace and with ours -- so the
+// origin is half the key, and it is also half of what is DISPLAYED: a comment
+// with no badge saying where it came from is a claim about your own audience
+// that you cannot check. Never re-order, and never re-emit an inbound message.
+let wall = [], wallSeen = new Set();
+const postKey = p => (p.origin || 'ravio') + '|' + p.id;
+
+async function wallLoad() {
+  try {
+    const r = await fetch('wall.json?limit=120');
+    const d = await r.json();
+    wall = d.posts || [];
+    wallSeen = new Set(wall.map(postKey));
+    deckWall();
+  } catch (e) { /* the bridge being down is not worth breaking flight over */ }
+}
+
+function deckWall() {
+  const host = document.getElementById('wallfeed');
+  if (!host) return;
+  if (!wall.length) {
+    host.dataset.sig = '';
+    host.innerHTML = '<p class="why">nothing on the wall yet.</p>';
+    return;
+  }
+  // Newest first, and ordered by the bridge's ARRIVAL stamp rather than by any
+  // clock the poster controls -- the same rule the soak log runs under, for the
+  // same reason: a source that can lie about its own time can reorder the list.
+  // Ditto, and it matters more here: the feed refreshes every 20 s and a post
+  // is a thing you might be selecting text in.
+  const sig = wall.map(postKey).join('~');
+  if (host.dataset.sig === sig) return;
+  host.dataset.sig = sig;
+  host.innerHTML = wall.map(p => {
+    const og = String(p.origin || 'ravio');
+    return '<div class="post ' + esc(og) + '">'
+      + '<div class="hd"><span class="og ' + esc(og) + '">' + esc(og.toUpperCase())
+      + '</span><span class="au">' + esc(p.author || '—') + '</span>'
+      + '<span class="at">' + esc(p.at || '') + '</span></div>'
+      + '<div class="bd">' + esc(p.text || '') + '</div>'
+      + (p.likes || p.replies
+          ? '<div class="mt">' + (p.likes || 0) + ' likes · '
+            + (p.replies || 0) + ' replies</div>' : '')
+      + '</div>';
+  }).join('');
+}
+
+async function wallSend() {
+  const box = document.getElementById('walltext');
+  const btn = document.getElementById('wallpost');
+  const note = document.getElementById('wallnote');
+  const text = (box.value || '').trim();
+  if (!text) return;
+  const to = [...document.querySelectorAll('#wallto .tg.on')]
+    .map(l => l.dataset.to);
+  btn.disabled = true; note.textContent = 'posting…';
+  try {
+    const r = await fetch('wall', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, to }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      box.value = '';
+      // WHAT WAS QUEUED IS NOT WHAT WAS POSTED. Only `ravio` is written here
+      // and now; every other target is a job for the browser that has your
+      // session, and it has not run yet. Saying "posted to X" before that
+      // returns would be reporting an outcome the bridge cannot see.
+      const q = (d.queued || []).filter(t => t !== 'ravio');
+      note.textContent = 'on the wall'
+        + (q.length ? ' · queued for ' + q.join(', ') : '');
+      await wallLoad();
+    } else {
+      note.textContent = 'refused · ' + (d.error || r.status);
+    }
+  } catch (e) {
+    note.textContent = 'failed · ' + e.message;
+  }
+  btn.disabled = false;
+  setTimeout(() => { note.textContent = ''; }, 6000);
+}
+
+// ---- ACCOUNTS ---------------------------------------------------------------
+// What the fetcher reads, and how it is getting on. The config lives on the
+// bridge (`.ravio/social.json`) rather than in localStorage, because the thing
+// that consumes it is a Python process that has never met this page.
+//
+// NO CREDENTIALS PASS THROUGH HERE and none are asked for. The fetcher drives a
+// browser profile the operator signed into by hand; RAVIO holds the address of
+// a page and the selectors that find the comments on it, and nothing else.
+let social = null, socialSaving = false;
+
+async function socialLoad() {
+  try {
+    const r = await fetch('social.json');
+    social = await r.json();
+    deckAccounts();
+  } catch (e) { /* the bridge being down is not worth breaking flight over */ }
+}
+
+// HOW LONG AGO, in words. A raw timestamp answers "when" and the question being
+// asked is "is anything still running" -- and 40 minutes is a very different
+// answer from 40 seconds when the interval is five minutes.
+function agoStr(sec) {
+  if (!sec) return null;
+  const d = Math.max(0, Date.now() / 1000 - sec);
+  if (d < 90) return Math.round(d) + 's ago';
+  if (d < 5400) return Math.round(d / 60) + 'm ago';
+  return Math.round(d / 3600) + 'h ago';
+}
+
+// THE STATUS LINE IS WHY THIS TAB EXISTS. `matched` (what the item selector
+// found on the page) and `added` (what was new) are reported separately and
+// never summed. A page that rendered 40 comments and added 0 is a quiet night;
+// a selector that matched 0 is a broken fetch; one number cannot tell them
+// apart, and a fetcher that reports "0 new" for both is an instrument that
+// lies exactly when you need it.
+function acctStatus(src) {
+  const st = ((social || {}).status || {})[src.id];
+  if (!st) {
+    return '<span class="warn">never fetched</span> — nothing has checked in '
+         + 'for this source yet.';
+  }
+  const seen = agoStr(st.seen_at);
+  const parts = [];
+  if (st.error) parts.push('<span class="bad">' + esc(st.error) + '</span>');
+  else if (st.matched === 0)
+    parts.push('<span class="bad">the selector matched nothing</span>');
+  else parts.push('found <b>' + (st.matched || 0) + '</b> on the page · '
+                + '<b>' + (st.added || 0) + '</b> new · '
+                + (st.skipped || 0) + ' already held');
+  if (st.note) parts.push('<span class="warn">' + esc(st.note) + '</span>');
+  parts.push('last checked ' + (seen || esc(st.at || '—')));
+  return parts.join('<br>');
+}
+
+// TWO FUNCTIONS, AND THE SPLIT IS THE WHOLE FIX.
+//
+// This panel refreshes every 15 s because the STATUS arrives from outside the
+// page -- a fetcher checks in on its own schedule. The first version answered
+// that by rebuilding `#acctlist.innerHTML` on every refresh, which destroys and
+// recreates every input and every button in it. Reported as **"i am pressing
+// the buttons and nothing is happening... did you make sure things are
+// saved?"**, and both halves of that are the same bug:
+//
+//   * a page you typed and had not saved was gone 15 s later, so SAVE then
+//     stored an empty string (measured: typed a URL, waited 20 s, field empty);
+//   * a click that lands in the moment after a rebuild lands on a DETACHED
+//     node -- it is still on screen, it is not in the document, and nothing
+//     happens. That is the `openPicker` defect from §7.3 exactly, and it is
+//     why "nothing is happening" had no error to show for it.
+//
+// So the rebuild happens ONCE, and the refresh PATCHES the handful of things
+// that actually change. Rule worth keeping: **re-render what changed, never the
+// surface a hand is on.**
+function deckAccounts(force) {
+  const host = document.getElementById('acctlist');
+  if (!host) return;
+  const port = document.getElementById('cdpport');
+  // NEVER while it is being typed into, for the same reason.
+  if (port && document.activeElement !== port)
+    port.value = ((social || {}).cdp) || '';
+  if (!social) { host.innerHTML = '<p class="why">the bridge has not answered '
+    + 'yet.</p>'; return; }
+  const ids = (social.sources || []).map(s => s.id).join(',');
+  if (!force && host.dataset.ids === ids) { deckAccountPatch(); return; }
+  host.dataset.ids = ids;
+  host.innerHTML = (social.sources || []).map(src => {
+    const sel = src.sel || {};
+    const f = (k, label, ph, val, cls) =>
+      '<div class="fld"><label>' + label + '</label>'
+      + '<input class="' + (cls || '') + '" data-src="' + src.id + '" data-k="' + k
+      + '" value="' + esc(val == null ? '' : val) + '" placeholder="'
+      + esc(ph) + '" spellcheck="false"></div>';
+    return '<div class="acct' + (src.enabled ? ' on' : '') + '" data-src="'
+      + src.id + '">'
+      + '<div class="hd"><span class="nm">' + esc(src.name.toUpperCase())
+      // WHO YOU ARE, from the browser that already knows. There is no token
+      // behind this and no developer app: the fetcher drives a session you
+      // signed into, so it can simply be asked. Shown next to the button that
+      // fetched it, because a handle with no visible provenance is a string
+      // somebody has to trust.
+      + '</span><span class="who' + (src.handle ? '' : ' none') + '">'
+      + esc(src.handle || 'not connected') + '</span>'
+      + '<span class="sp"></span>'
+      + '<span class="si">SIGN IN</span>'
+      + '<span class="cx">' + (src.handle ? 'RECONNECT' : 'CONNECT') + '</span>'
+      + '<span class="sw2">' + (src.enabled ? 'ON' : 'OFF') + '</span></div>'
+      + f('url', 'PAGE', 'https://… the page whose comments to read', src.url)
+      + '<div class="fld"><label>EVERY</label>'
+      + '<input class="n" data-src="' + src.id + '" data-k="every_s" value="'
+      + (src.every_s || 600) + '"><label style="flex:0 0 auto">seconds</label>'
+      + '<span class="sp"></span></div>'
+      // FOLDED, not hidden. These are the first thing to check when a fetch
+      // stops finding anything and the last thing anyone wants to look at
+      // otherwise -- and all three services rewrite their markup without
+      // notice, so they have to be reachable without editing a file.
+      + '<details class="adv"><summary>selectors — what to look for on the page'
+      + '</summary>'
+      + f('sel.item', 'EACH', 'the element that wraps one comment', sel.item)
+      + f('sel.author', 'AUTHOR', 'who said it, inside that element', sel.author)
+      + f('sel.text', 'TEXT', 'what they said', sel.text)
+      + f('sel.link', 'LINK', 'a permalink — the id comes from it', sel.link)
+      + '</details>'
+      + '<div class="stat">' + acctStatus(src) + '</div>'
+      + '</div>';
+  }).join('');
+}
+
+// What a refresh is allowed to touch: the status line, the handle, and the two
+// labels that depend on it. No inputs, no innerHTML on anything a pointer or a
+// caret could be inside of.
+function deckAccountPatch() {
+  for (const src of (social || {}).sources || []) {
+    const card = document.querySelector('.acct[data-src="' + src.id + '"]');
+    if (!card) continue;
+    const stat = card.querySelector('.stat');
+    const html = acctStatus(src);
+    if (stat && stat.innerHTML !== html) stat.innerHTML = html;
+    const who = card.querySelector('.who');
+    if (who) {
+      who.textContent = src.handle || 'not connected';
+      who.classList.toggle('none', !src.handle);
+    }
+    const cx = card.querySelector('.cx');
+    if (cx) cx.textContent = src.handle ? 'RECONNECT' : 'CONNECT';
+    // The ON/OFF switch is state the CARD owns while you are looking at it --
+    // clicking it saves immediately, so the file always agrees. Patched anyway
+    // so a change made in another tab shows up.
+    if (document.activeElement === document.body)
+      card.classList.toggle('on', !!src.enabled);
+  }
+}
+
+// Read the FORM, not a running copy. The inputs are the state while this tab is
+// open -- rebuilding the list on every keystroke would take the caret with it --
+// so the save collects what is on screen at the moment it is pressed.
+// Empty means "use the fetcher's own profile", which is a real choice and not
+// a missing value -- so it is sent as null rather than left out. `save` only
+// applies the key when it is present, so leaving it out would mean "keep what
+// you had" and the field could never be cleared.
+function socialPort() {
+  const v = (document.getElementById('cdpport') || {}).value;
+  const n = parseInt(v, 10);
+  return (n >= 1 && n <= 65535) ? n : null;
+}
+
+function socialCollect() {
+  const out = [];
+  for (const card of document.querySelectorAll('.acct')) {
+    const row = { id: card.dataset.src, enabled: card.classList.contains('on'),
+                  sel: {} };
+    for (const inp of card.querySelectorAll('input')) {
+      const k = inp.dataset.k;
+      if (k.startsWith('sel.')) row.sel[k.slice(4)] = inp.value.trim();
+      else if (k === 'every_s') row.every_s = Math.max(60, +inp.value || 600);
+      else row[k] = inp.value.trim();
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+// ONE OWNER FOR THE NOTE, AND A GENERATION ON IT.
+//
+// Every message in this panel was `note.textContent = x` followed by a bare
+// `setTimeout(() => note.textContent = '', n)` -- and the quiet save that
+// CONNECT, FETCH NOW and SIGN IN each run FIRST scheduled one of those too. So
+// the sequence was: quiet save arms a clear at +4s, the button sets its own
+// message, the older timer fires and erases it. Reported as **"i am pressing
+// the buttons and nothing is happening"**, and it was true from where the user
+// was standing: the work happened and the only evidence of it deleted itself.
+//
+// Third time this exact defect has appeared in this project -- `flash()` never
+// cancelled its prior timer, and `speak()` needed `sayGen` for the same reason.
+// A timer that clears shared state must check that the state is still the state
+// it was armed for.
+let acctGen = 0;
+function acctNote(text, ms) {
+  const el = document.getElementById('acctnote');
+  if (!el) return;
+  const gen = ++acctGen;
+  el.textContent = text || '';
+  if (text && ms) setTimeout(() => { if (gen === acctGen) el.textContent = ''; }, ms);
+}
+
+async function socialSave(quiet) {
+  socialSaving = true;
+  try {
+    const r = await fetch('social', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources: socialCollect(), cdp: socialPort() }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      social = d.social;
+      // QUIET MEANS QUIET, including the timer. This is the half that broke
+      // the buttons: a silent save that still armed a clear.
+      if (!quiet) acctNote('saved', 4000);
+    } else acctNote('refused · ' + (d.error || r.status), 6000);
+  } catch (e) { acctNote('failed · ' + e.message, 6000); }
+  socialSaving = false;
+}
+
+// FETCH NOW ASKS; IT DOES NOT START. The bridge stamps a request and the
+// running fetcher honours it on its next tick -- a local web server that spawns
+// processes because a page asked it to is a much larger thing than this one. So
+// the honest report is about the request AND about whether anyone is listening,
+// which the check-in times can actually answer.
+// CONNECT. Asks the fetcher to read your handle off the service's own page in
+// the profile it drives, and to point that source's watch URL at you. Nothing
+// is authenticated here and nothing is stored but the handle.
+//
+// It goes through the same ask-and-wait shape as FETCH NOW, so it inherits the
+// same honesty: with nothing running it says so instead of spinning.
+// SIGN IN. Asks the fetcher to open that service's login page in the browser it
+// drives, and then to leave it alone. Nothing is read, nothing is stored, and
+// no credential passes through RAVIO at any point — you type into a window that
+// belongs to the right browser, which is the only thing this button arranges.
+async function socialSignIn(id) {
+  await socialSave(true);
+  acctNote('asking…');
+  try {
+    await fetch('social/signin', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+  } catch (e) { acctNote('failed · ' + e.message, 6000); return; }
+  acctNote((await fetcherLive())
+    ? 'opening the sign-in page — it appears in the browser the fetcher drives, '
+      + 'not this one. Sign in there, then press CONNECT.'
+    : 'asked, but no fetcher has checked in recently — start '
+      + 'tools/social_fetch.py, or run `tools/social_fetch.py --login ' + id + '`',
+    14000);
+}
+
+async function socialConnect(id) {
+  await socialSave(true);
+  acctNote('asking…');
+  try {
+    await fetch('social/connect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+  } catch (e) { acctNote('failed · ' + e.message, 6000); return; }
+  if (!(await fetcherLive())) {
+    acctNote('asked, but no fetcher has checked in recently — '
+           + 'start tools/social_fetch.py, or run '
+           + '`tools/social_fetch.py --connect ' + id + '` once', 12000);
+    return;
+  }
+  acctNote('looking you up on ' + id + '…');
+  // Poll rather than wait on one answer: the lookup opens a page and reads it,
+  // which takes seconds, and the request is cleared whether it worked or not
+  // (see Social.connected) -- so the cleared request IS the completion signal
+  // and there is no state where this waits forever.
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 1500));
+    await socialLoad();
+    if (!(social || {}).connect) break;
+  }
+  const src = ((social || {}).sources || []).find(x => x.id === id);
+  const st = ((social || {}).status || {})[id];
+  acctNote(src && src.handle
+    ? 'connected as ' + src.handle
+    : (st && st.error ? 'could not connect · ' + st.error : 'no answer yet'),
+    12000);
+}
+
+// Is a fetcher actually up? `daemon_at`, never the newest check-in -- a loop
+// watching three sources on ten-minute intervals reports nothing for most of
+// its life, and a `--once` pass that exited two minutes ago still has a fresh
+// check-in, so a check-in is wrong in both directions.
+async function fetcherLive() {
+  await socialLoad();
+  const beat = (social || {}).daemon_at || 0;
+  return !!beat && (Date.now() / 1000 - beat) < 120;
+}
+
+async function socialFetchNow() {
+  await socialSave(true);
+  // WHAT IS THERE TO FETCH? "asked — the fetcher will pick it up" was true and
+  // useless with nothing configured: the pass runs, every source returns "no
+  // page configured" without opening anything, and the browser does nothing --
+  // which is exactly what it looks like when it is broken. Reported as "i
+  // clicked fetch but it is not doing anything in the browser".
+  const ready = ((social || {}).sources || []).filter(s => (s.url || '').trim());
+  if (!ready.length) {
+    acctNote('nothing to fetch — no source has a page set. CONNECT fills it in, '
+           + 'or paste the page whose comments you want read.', 12000);
+    return;
+  }
+  acctNote('asking…');
+  try {
+    await fetch('social/fetch', { method: 'POST' });
+  } catch (e) { acctNote('failed · ' + e.message, 6000); return; }
+  acctNote((await fetcherLive())
+    ? ('asked — the fetcher will pick it up on its next tick'
+       + ((social || {}).cdp ? ' (in your Chrome on port ' + social.cdp + ')' : ''))
+    : 'asked, but no fetcher has checked in recently — start tools/social_fetch.py',
+    9000);
+}
+
+// ---- wiring -----------------------------------------------------------------
+deckEl().addEventListener('click', ev => {
+  const tab = ev.target.closest('.dtab');
+  if (tab) {
+    // A tab is also a way to open the deck: pressing CONTROLS while the band is
+    // still a peek and having nothing move would read as a dead control.
+    deckWant = 1;
+    deckShow(tab.dataset.sec);
+    return;
+  }
+  if (ev.target.closest('#deckgrip')) { deckWant = deckWant > 0.5 ? 0 : 1; return; }
+  const row = ev.target.closest('.drow');
+  if (row) {
+    // Through `cockpit.sel` and fireSelected(), not around them. That function
+    // is the ONE place the renderer causes a write -- it posts to the bridge,
+    // which refuses any route amp did not publish for this lane -- and a second
+    // path to the same act is a second place for that gate to be forgotten.
+    cockpit.sel = +row.dataset.i;
+    deckControls();
+    fireSelected();
+    return;
+  }
+  const sw = ev.target.closest('.sw');
+  if (sw) { applyTheme(sw.dataset.t); return; }
+  const acct = ev.target.closest('.acct');
+  if (acct && ev.target.closest('.sw2')) {
+    acct.classList.toggle('on');
+    acct.querySelector('.sw2').textContent =
+      acct.classList.contains('on') ? 'ON' : 'OFF';
+    socialSave(true);
+    return;
+  }
+  if (acct && ev.target.closest('.cx')) { socialConnect(acct.dataset.src); return; }
+  if (acct && ev.target.closest('.si')) { socialSignIn(acct.dataset.src); return; }
+  if (ev.target.closest('#acctsave')) { socialSave(); return; }
+  if (ev.target.closest('#acctnow')) { socialFetchNow(); return; }
+  const to = ev.target.closest('#wallto .tg');
+  if (to) { to.classList.toggle('on'); return; }
+  if (ev.target.closest('#wallpost')) wallSend();
+});
+// A textarea in a cockpit that flies on WASD has to take its own keys, or
+// typing "was down there" steers the ship. Same rule the drive-in's address bar
+// and the reading pane's reply box already run under.
+document.getElementById('walltext').addEventListener('keydown', ev => {
+  ev.stopPropagation();
+  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) wallSend();
+});
+// EVERY field in the deck, not just the one that existed first. The accounts
+// inputs are built from state, so they cannot each carry a listener -- and a
+// cockpit that flies on WASD turns `a selector` into a barrel roll. Delegated
+// on the deck and gated on the target being a field, which also covers whatever
+// gets added to this panel next.
+deckEl().addEventListener('keydown', ev => {
+  const t = ev.target;
+  if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)) return;
+  ev.stopPropagation();
+  if (t.id !== 'walltext' && ev.key === 'Enter') { socialSave(); t.blur(); }
+});
+
+// TYPING IS SAVING. There is still a SAVE button, and it still tells you it
+// worked -- but a settings panel where the thing you typed is only kept if you
+// find the right button is a panel that loses work, and this one had already
+// proved it could: before the patch above, an unsaved field was wiped by the
+// next status refresh. Debounced, because a POST per keystroke is churn; on
+// `change` as well, so leaving a field commits it even if you stopped typing
+// inside the debounce window.
+let acctSaveT = null;
+function acctTouched() {
+  clearTimeout(acctSaveT);
+  acctSaveT = setTimeout(() => socialSave(true), 700);
+}
+deckEl().addEventListener('input', ev => {
+  const t = ev.target;
+  if (!(t instanceof HTMLInputElement)) return;
+  if (t.id === 'cdpport' || t.closest('.acct')) acctTouched();
+});
+deckEl().addEventListener('change', ev => {
+  const t = ev.target;
+  if (!(t instanceof HTMLInputElement)) return;
+  if (t.id === 'cdpport' || t.closest('.acct')) { clearTimeout(acctSaveT);
+                                                  socialSave(true); }
+});
+
+// Painted once at load so the deck is never blank on the first peek, and the
+// wall re-read on a slow cycle -- it is the one section whose content arrives
+// from outside this page (the ingest tool writes into the same file the bridge
+// serves), so it is the only one that can change without the cockpit acting.
+deckTheme();
+wallLoad();
+socialLoad();
+// The STATUS is the part that changes without the cockpit acting -- a fetcher
+// checks in on its own schedule -- so it is re-read while the tab is up. Not
+// while a save is in flight, or the answer would overwrite the form under the
+// caret with the values it was about to replace.
+setInterval(() => {
+  const on = document.getElementById('sec-accounts');
+  // NOT WHILE A SAVE IS IN FLIGHT and NOT WHILE A FIELD IS FOCUSED. The refresh
+  // only patches the status now, so it can no longer eat a keystroke -- but a
+  // response that raced a save would still hand back the values it was about to
+  // replace, and the honest fix is to not ask the question mid-edit.
+  const editing = document.activeElement
+    && document.activeElement.closest
+    && document.activeElement.closest('#sec-accounts');
+  if (deckActive() && deckT > 0.1 && on && on.classList.contains('on')
+      && !socialSaving && !editing) socialLoad();
+}, 15000);
+setInterval(() => { if (deckActive() && deckT > 0.1) wallLoad(); }, 20000);
+
+// The debug surface, for the same reason every other one on this page exists:
+// the deck is placed off a transform, and a screenshot cannot tell a band that
+// is 8px tall from one that is not there.
+window.__deck = () => ({
+  active: deckActive(), want: +deckWant.toFixed(3), t: +deckT.toFixed(3),
+  hidden: deckEl().hidden,
+  top: +(deckEl().getBoundingClientRect().top).toFixed(1),
+  h: +(deckEl().getBoundingClientRect().height).toFixed(1),
+  scroll: deckBody().scrollTop, scrollMax: deckBody().scrollHeight,
+  clip: document.getElementById('dashcv').style.clipPath || 'none',
+  theme: themeId, rows: (document.querySelectorAll('.drow') || []).length,
+  posts: wall.length,
+});
+
 // ---- placing them
 // Called from placeTv(), which already knows whether a page has taken the
 // frame -- so the mirrors go when the HUD goes, from one decision.
@@ -5686,7 +7149,12 @@ function placeStage(dc) {
   // Only out of D: in D the canvas also draws the mirror housings (y 536), the
   // top-centre pill (40) and the morph plate, every one of which is above the
   // hood and would be clipped away.
-  if (dc && dc.width) {
+  // NOT IN D ANY MORE -- deckClip() owns the property there. This used to write
+  // '' whenever driving, which was harmless while nothing else touched it and
+  // became a fight the moment the deck needed the band clipped away: two
+  // functions setting one property every frame, the deck's rows flickering
+  // between clickable and dead depending on which ran last.
+  if (dc && dc.width && !driving()) {
     const pr0 = dc.width / innerWidth;
     // P IS CLIPPED TOO, now that the rail is behind the dashboard. Left
     // unclipped, the canvas is `inset:0` and takes every pointer event over the
@@ -6394,6 +7862,18 @@ for (const ev of ['play', 'pause', 'loadedmetadata', 'ended'])
 // rather than discovered.
 let tabs = [], tabActive = null, tabSeq = 0;
 
+// PARKVPS -- the machines running on this box. A SEPARATE server from the
+// bridge (PARKVPS/vpsd/api.py, port 8905), deliberately: it runs QEMU and the
+// bridge does not, and a console tab must talk to it directly rather than
+// through /ext/. That proxy is a GET-only reader, and a console needs to POST
+// keystrokes -- so proxying one would produce a terminal that displays
+// perfectly and cannot be typed into.
+//
+// Declared as a plain const at the top of the tab section on purpose: a
+// top-level const read from a function is fine, but one placed BELOW something
+// that reads it at module load throws, which this file has been bitten by.
+const PARKVPS = 'http://127.0.0.1:8905';
+
 const tabById = id => tabs.find(t => t.id === id) || null;
 
 function tabFrame(t) { return document.getElementById('frame-' + t.id); }
@@ -6565,6 +8045,11 @@ function tabStep(d) {
 // Falling back to the host is honest; falling back to the address it was sent
 // to would name a page it may have navigated away from.
 function tabTitle(t) {
+  // A machine names itself. Everything below reads the frame or falls back to
+  // its host, and every console tab lives on the SAME host and port -- so
+  // without this every machine in the fleet would be titled `127.0.0.1:8905`
+  // and the tab strip would be a column of identical labels.
+  if (t.vps) return (t.vpsKind === 'desktop' ? '▣ ' : '⬢ ') + t.vps;
   const f = tabFrame(t);
   try {
     const d = f && f.contentDocument;
@@ -6654,11 +8139,209 @@ function enterDriveIn() {
   paintTabs();
 }
 
+// A MACHINE IS A TAB. The whole strip -- select, close, persist, the frame kept
+// alive behind the active one -- already does the right thing for anything that
+// is a page, so a running guest joins it rather than getting a screen of its
+// own. The only differences are where the frame points and what names it.
+function newVpsTab(name, quiet, kind) {
+  kind = kind === 'desktop' ? 'desktop' : 'console';
+  const t = newTab(PARKVPS + '/' + kind + '/' + encodeURIComponent(name), quiet);
+  t.vps = name;
+  t.vpsKind = kind;
+  paintTabs();
+  return t;
+}
+
+// One place that talks to the machine server, so the guard header cannot be
+// remembered on one call and forgotten on another. Every mutation needs it:
+// it is what stops a page you happen to be browsing from driving this.
+async function vpsAct(name, action, body) {
+  const url = PARKVPS + (action === 'create'
+    ? '/api/create' : '/api/instance/' + encodeURIComponent(name) + '/' + action);
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-parkvps': '1' },
+      body: JSON.stringify(body || {}),
+    });
+    const d = await r.json();
+    if (d.error) { flash(d.error); return null; }
+    return d;
+  } catch (e) {
+    flash('machine server unreachable');
+    return null;
+  }
+}
+
+// The fleet, under the MACHINES button: one row per machine, and the SELECTED
+// row grows an action strip. The rail is ~270px wide, so six buttons per row
+// would not fit and would be unreadable if they did -- selecting is what buys
+// the room. Selection is by NAME rather than by index, or the strip would jump
+// to a different machine whenever the list re-sorts under a 4s poll.
+let vpsSel = null;
+let vpsImages = [];
+
+const VPS_BUSY = new Set();
+
+async function vpsDo(name, action, body) {
+  // A second click while the first is in flight would fire the action twice --
+  // and `destroy` is not something to do twice by accident.
+  if (VPS_BUSY.has(name)) return;
+  VPS_BUSY.add(name);
+  paintMachines();
+  const d = await vpsAct(name, action, body);
+  VPS_BUSY.delete(name);
+  if (d) flash(name + ' ' + action);
+  paintMachines();
+  return d;
+}
+
+function vpsOpen(name, kind) {
+  const open = tabs.find(t => t.vps === name && (t.vpsKind || 'console') === kind);
+  if (open) selectTab(open.id); else newVpsTab(name, false, kind);
+  document.getElementById('vpslist').hidden = true;
+}
+
+function vpsActions(i) {
+  const bar = document.createElement('div');
+  bar.className = 'acts';
+  const add = (label, fn, cls) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.disabled = VPS_BUSY.has(i.name);
+    b.onclick = ev => { ev.stopPropagation(); fn(); };
+    bar.appendChild(b);
+  };
+  if (i.running) {
+    add('console', () => vpsOpen(i.name, 'console'));
+    // A machine with no display adapter has no framebuffer at all, so offering
+    // DESKTOP would open a tab whose only content is an apology.
+    if (i.graphics && i.graphics !== 'none') add('desktop', () => vpsOpen(i.name, 'desktop'));
+    add('stop', () => vpsDo(i.name, 'stop'));
+  } else {
+    add('start', () => vpsDo(i.name, 'start'));
+  }
+  add('reimage', () => {
+    if (confirm('reimage ' + i.name + '?\n\nIts disk is reset to the golden '
+              + 'image. Everything on it is lost; name, ports and size stay.'))
+      vpsDo(i.name, 'reimage');
+  });
+  add('destroy', () => {
+    if (confirm('destroy ' + i.name + '?\n\nThe machine and its disk are deleted.'))
+      vpsDo(i.name, 'destroy').then(() => { vpsSel = null; });
+  }, 'danger');
+  return bar;
+}
+
+async function paintMachines() {
+  const box = document.getElementById('vpslist');
+  if (!box || box.hidden) return;
+  let data;
+  try {
+    const r = await fetch(PARKVPS + '/api/fleet', { cache: 'no-store' });
+    data = await r.json();
+  } catch (e) {
+    // NAME THE REASON. "no machines" and "the machine server is not running"
+    // are different states, and showing the first for the second sends you
+    // looking for a fleet you never started.
+    box.replaceChildren(el('div', 'none',
+      'no answer from the machine server (PARKVPS/vpsd/api.py on 8905)'));
+    return;
+  }
+  const list = data.instances || [];
+  vpsImages = data.images || [];
+
+  const rows = [];
+  for (const i of list) {
+    const r = document.createElement('div');
+    r.className = 'm' + (vpsSel === i.name ? ' on' : '');
+    const state = i.running ? (i.ssh_ready ? 'up' : 'boot') : '';
+    r.innerHTML = '<span class="dot"></span><span class="n"></span><span class="s"></span>';
+    r.querySelector('.dot').className = 'dot ' + state;
+    r.querySelector('.n').textContent = i.name;
+    r.querySelector('.s').textContent =
+      VPS_BUSY.has(i.name) ? '···' : (i.running ? (i.ssh_ready ? 'UP' : 'BOOT') : 'OFF');
+    r.onclick = () => { vpsSel = vpsSel === i.name ? null : i.name; paintMachines(); };
+    rows.push(r);
+    if (vpsSel === i.name) rows.push(vpsActions(i));
+  }
+  if (!list.length) rows.push(el('div', 'none', 'no machines yet'));
+  rows.push(vpsNewRow());
+  box.replaceChildren(...rows);
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+// Creating a machine is the one action with a cost that is not obvious from the
+// button, so it opens a form rather than firing on click.
+let vpsFormOpen = false;
+function vpsNewRow() {
+  const wrap = document.createElement('div');
+  const btn = el('div', 'mnew', vpsFormOpen ? '× cancel' : '＋ NEW MACHINE');
+  btn.onclick = () => { vpsFormOpen = !vpsFormOpen; paintMachines(); };
+  wrap.appendChild(btn);
+  if (!vpsFormOpen) return wrap;
+
+  const f = document.createElement('div');
+  f.className = 'mform';
+  f.innerHTML =
+    '<input id="vpsname" placeholder="name" spellcheck="false" autocomplete="off">'
+    + '<select id="vpsimg"></select>'
+    + '<div class="row"><input id="vpsmem" type="number" value="1024" step="256" '
+    +   'min="256" title="memory MB"><input id="vpscpu" type="number" value="1" '
+    +   'min="1" max="8" title="vcpus"><input id="vpsdisk" value="10G" title="disk"></div>'
+    + '<label><input id="vpsgfx" type="checkbox"> give it a screen</label>'
+    + '<button id="vpsmk">create + start</button>';
+  wrap.appendChild(f);
+
+  const sel = f.querySelector('#vpsimg');
+  for (const n of vpsImages) {
+    const o = document.createElement('option');
+    o.value = n; o.textContent = n.replace(/\.qcow2$/, '');
+    sel.appendChild(o);
+  }
+  // Default to a desktop image if one exists, since the checkbox below is the
+  // thing most people are here for; otherwise our own server distro.
+  const pick = vpsImages.findIndex(n => /desktop/i.test(n));
+  const own = vpsImages.findIndex(n => !n.startsWith('FreeBSD-'));
+  sel.selectedIndex = pick >= 0 ? pick : (own >= 0 ? own : 0);
+  f.querySelector('#vpsgfx').checked = pick >= 0 && sel.selectedIndex === pick;
+
+  f.querySelector('#vpsmk').onclick = async () => {
+    const name = f.querySelector('#vpsname').value.trim();
+    if (!name) { flash('name it first'); return; }
+    vpsFormOpen = false;
+    await vpsDo(name, 'create', {
+      name, golden: sel.value,
+      memory: +f.querySelector('#vpsmem').value,
+      vcpus: +f.querySelector('#vpscpu').value,
+      disk: f.querySelector('#vpsdisk').value,
+      graphics: f.querySelector('#vpsgfx').checked ? 'std' : 'none',
+      start: true,
+    });
+  };
+  return wrap;
+}
+
 function tabsSave() {
   // Addresses only. A frame's scroll position and form state are not ours to
   // keep, and pretending to restore them would make a reload look lossless
   // when it is not.
-  return { at: tabActive, list: tabs.map(t => ({ url: t.url })) };
+  // `vps` rides along because a machine tab CANNOT be restored from its url.
+  // tabsRestore runs every saved address through proxyForUrl, which would
+  // rewrite the console's absolute address into /ext/127.0.0.1:8905/... and
+  // serve it through the bridge -- at which point the page loads, looks right,
+  // and its console stream points at the wrong origin. The name is the durable
+  // identity; the address is derived from it on the way back in.
+  return { at: tabActive,
+           list: tabs.map(t => ({ url: t.url, vps: t.vps || null,
+                                  vpsKind: t.vpsKind || null })) };
 }
 
 function tabsRestore(saved) {
@@ -6668,6 +8351,7 @@ function tabsRestore(saved) {
     // back through proxyForUrl rather than assigned, so a path from an older
     // build that this one cannot serve opens as a blank tab instead of
     // navigating the frame somewhere unproxied.
+    if (row && row.vps) { newVpsTab(row.vps, true, row.vpsKind); continue; }
     const u = row && row.url ? proxyForUrl(unproxyPath(row.url)) : null;
     newTab(u, true);
   }
@@ -6679,6 +8363,34 @@ function tabsRestore(saved) {
 document.getElementById('tabnew').addEventListener('click', () => {
   newTab(null);
   document.getElementById('navurl').focus();
+});
+document.getElementById('tabvps').addEventListener('click', () => {
+  const box = document.getElementById('vpslist');
+  box.hidden = !box.hidden;
+  // Only poll while the list is open. The fleet endpoint probes each guest for
+  // readiness, and a list nobody is looking at has no business making the
+  // machines do work.
+  if (!box.hidden) paintMachines();
+});
+setInterval(paintMachines, 4000);
+
+// A MACHINE TAB SWALLOWS THE KEYBOARD, INCLUDING Esc.
+//
+// Once you click into a console or desktop tab, every keystroke belongs to the
+// guest -- so Esc means "escape, in the guest" and never reaches this page's
+// "back to the road". The tab hands the keyboard back on Ctrl+Alt+Shift+Esc and
+// tells us here; taking focus is what actually returns the keys, because the
+// iframe keeps them until something else has them.
+//
+// The origin is checked because a message can be posted by ANY frame: without
+// it, any page you opened in another tab of the drive-in could shift your gear.
+window.addEventListener('message', ev => {
+  if (ev.origin !== PARKVPS) return;
+  if (!ev.data || ev.data.parkvps !== 'release') return;
+  window.focus();
+  document.getElementById('navurl').blur();
+  flash('keyboard released from ' + (ev.data.name || 'the machine')
+      + ' · Esc for the road');
 });
 document.getElementById('navback').addEventListener('click', () => tabStep(-1));
 document.getElementById('navfwd').addEventListener('click', () => tabStep(+1));
@@ -6928,9 +8640,9 @@ function paintTape() {
     if (col && !isNaN(col.t)) {
       const day = new Date(col.t).toDateString();
       if (prevDay && day !== prevDay) {
-        c.fillStyle = 'rgba(242,193,78,.22)';
+        c.fillStyle = tint(PALETTE.accent, .22);
         c.fillRect(i, TAPE_TOP, 1, TAPE_BASE - TAPE_TOP + 4);
-        c.fillStyle = 'rgba(242,193,78,.6)';
+        c.fillStyle = tint(PALETTE.accent, .6);
         c.font = '700 8px Arial';
         c.fillText(new Date(col.t).toLocaleDateString(undefined,
           { month: 'short', day: 'numeric' }), i + 3, TAPE_TOP + 8);
@@ -6956,7 +8668,7 @@ function paintTape() {
 
   // 2. the head. This is NOW: the newest milepost amp has written, and the wall
   //    the ship is never allowed past (invariant 3).
-  c.fillStyle = '#F2C14E';
+  c.fillStyle = PALETTE.accent;
   c.fillRect(wCss - 2, TAPE_TOP - 4, 2, TAPE_BASE - TAPE_TOP + 8);
   c.font = '700 8px Arial'; c.textAlign = 'right';
   c.fillText('NOW', wCss - 5, TAPE_H - 2);
@@ -6980,12 +8692,12 @@ function paintTape() {
 
   // 4. the ship
   const xm = xOf(shipM);
-  c.fillStyle = 'rgba(45,226,230,.85)';
+  c.fillStyle = tint(PALETTE.cool, .85);
   c.fillRect(xm - .5, TAPE_TOP - 4, 1, TAPE_BASE - TAPE_TOP + 8);
   c.beginPath();
   c.moveTo(xm - 5, TAPE_BASE + 11); c.lineTo(xm + 5, TAPE_BASE + 11);
   c.lineTo(xm, TAPE_BASE + 4); c.closePath();
-  c.fillStyle = '#2DE2E6'; c.fill();
+  c.fillStyle = PALETTE.cool; c.fill();
 
   // 5. the pointer
   if (tapeHover) {
@@ -7044,6 +8756,19 @@ function tapeShowTip(hit) {
   // the panel and out of the viewport.
   const w = tapeTip.offsetWidth || 200, tw = tapeCv.clientWidth || 1;
   tapeTip.style.left = Math.max(w / 2, Math.min(tw - w / 2, hit.x)) + 'px';
+}
+
+// A themed colour at an alpha, for canvas. The tape strip used to spell its
+// amber out as `rgba(242,193,78,.22)` -- literals the theme could never reach,
+// so the odometer would have stayed factory-amber inside an ION cockpit.
+// Reads PALETTE at CALL time, which is what makes a theme change take effect on
+// the next frame without anything having to be invalidated.
+function tint(hex, a) {
+  const h = String(hex).replace('#', '');
+  const n = parseInt(h.length === 3
+    ? h.split('').map(c => c + c).join('') : h, 16);
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ','
+       + (n & 255) + ',' + a + ')';
 }
 
 function esc(s) {
